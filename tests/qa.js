@@ -167,6 +167,11 @@ o.keys.delete('KeyW'); o.keys.delete('ShiftLeft'); o.tick(20); o.keys.add('KeyC'
       b.goal={...g}; b.goalKind='wander'; legs++; let t=0; while(b.goal && t<14){ o.sim(1/30); t+=1/30; } if(b.goal){ bad.push(name+' @'+h.x+','+h.z+' stopped '+b.pos.toArray().map(v=>v.toFixed(1))); start(); } } }
   delete b.decide; b.alive=false; b.mode='dead'; b.deadT=9; ok('bots can use every staircase', legs>20 && !bad.length, (legs-bad.length)+'/'+legs+' routes'+(bad.length?': '+bad.slice(0,6).join('; '):'')); }
 
+// ---- Auto graphics: real frame times in, quality out
+{ const run=(ms,n)=>{ for(let i=0;i<n;i++) o.autoQuality(ms/1000); }, was=G.settings.quality; G.settings.quality='auto'; G.phase='menu'; o.setDrawing(true);
+  o.setAutoLevel('high'); run(16,600); const smooth=o.quality; o.setAutoLevel('high'); run(400,14); const crawl=o.quality; o.setAutoLevel('high'); run(33,95); const meh=o.quality; o.setDrawing(false); G.settings.quality=was; o.setAutoLevel('low');
+  ok('Auto graphics: stays at 60 fps, eases down at 30, drops to Low at 2', smooth==='high'&&meh==='medium'&&crawl==='low', [smooth,meh,crawl].join(', ')); }
+
 const times=[]; for(let k=0;k<3;k++){ o.startMatch(); P.takeDamage=()=>0; o.sim(450); times.push(G.phase==='end'?Math.round(G.time)+'s':'STUCK('+G.phase+','+G.alive+')'); delete P.takeDamage; }
 await new Promise(r=>setTimeout(r,800));
 ok('3 full matches end in victory', times.every(x=>x.endsWith('s')) && document.getElementById('end-title').textContent==='Last one standing', times.join(', '));

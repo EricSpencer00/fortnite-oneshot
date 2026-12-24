@@ -35,8 +35,12 @@ async function open(query = '') {
 // hold the current frame while capturing: a software renderer can't draw and be photographed at once
 async function shot(page, name) {
   if (!shots) return;
-  await page.evaluate(() => window.__osr.setDrawing(false)); await page.waitForTimeout(500);
+  const t = Date.now();
+  // reading a pixel back blocks until every queued frame is finished
+  await page.evaluate(() => { window.__osr.setDrawing(false); const gl = window.__osr.G.renderer.getContext(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); });
+  const drained = Date.now() - t;
   await page.screenshot({ path: `${shots}/${name}.png`, timeout: 60000 });
+  console.log(`  ${name}.png: GPU idle after ${drained} ms, captured in ${Date.now() - t - drained} ms`);
   await page.evaluate(() => window.__osr.setDrawing(true));
 }
 
@@ -63,8 +67,9 @@ const run = {
   },
   async smoke() {
     const { page, errors, offsite, boot } = await open();
-    // this browser renders in software, so Auto must notice and step down on the title screen
-    await page.waitForFunction(() => window.__osr.quality === 'low', null, { timeout: 60000 }).catch(() => fail('Auto graphics did not step down on a slow renderer'));
+    const gpu = await page.evaluate(() => [window.__osr.gpuName, window.__osr.quality]);
+    console.log(`  ${gpu[0]}: Auto picked ${gpu[1]}`);
+    if (/swiftshader|llvmpipe/i.test(gpu[0]) && gpu[1] !== 'low') fail('Auto graphics should start on Low without a GPU');
     await shot(page, 'menu');
     await page.click('#play');
     await page.waitForFunction(() => window.__osr.G.phase === 'bus');
