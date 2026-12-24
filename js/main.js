@@ -743,7 +743,7 @@ function menuScene(dt, t) {
   const p = G.player; if (!MENU.set) placeMenu();
   p.pos.set(MENU.x, terrainHeight(MENU.x, MENU.z), MENU.z); p.vel.set(0, 0, 0); p.ch.root.visible = true; p.ch.root.position.copy(p.pos); const a = MENU.yaw + Math.sin(t * 0.13) * 0.10; p.ch.root.rotation.y = MENU.yaw + 0.55;
   setHeld(p.ch, 'menu', 'ar', 4); p.ch.lod = 0;
-  animateCharacter(p.ch, dt, { lower: 0.55, airT: 0, vy: 0, moveYaw: 0, speed: 0, onGround: true, pitch: 0.02, yaw: 0, mode: 'ground', holding: 'ar', kick: 0, swing: 0, emote: false, dead: false, crouch: false, slide: false, reload: 0 });
+  animateCharacter(p.ch, dt, { lower: 0.3, airT: 0, vy: 0, moveYaw: 0, speed: 0, onGround: true, pitch: 0.02, yaw: 0, mode: 'ground', holding: 'ar', kick: 0, swing: 0, emote: false, dead: false, crouch: false, slide: false, reload: 0 });
   camera.position.set(p.pos.x + Math.sin(a) * 3.0, p.pos.y + 1.28 + Math.sin(t * 0.21) * 0.05, p.pos.z + Math.cos(a) * 3.0);
   const right = tmp.set(Math.cos(a), 0, -Math.sin(a)), wide = innerWidth / innerHeight > 1.2; tmp2.copy(p.pos).addScaledVector(right, wide ? -0.95 : 0); tmp2.y += 1.42; camera.lookAt(tmp2);
   if (camera.fov !== 46) { camera.fov = 46; camera.updateProjectionMatrix(); cam.fov = baseFov(); } aimSun(p.pos.x - Math.sin(a) * 30, p.pos.y, p.pos.z - Math.cos(a) * 30);

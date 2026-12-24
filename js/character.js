@@ -72,7 +72,7 @@ export function setHeld(ch, key, type, rarity) {
 }
 void RARITY_HEX;
 // grip offsets in weapon space: where the off hand goes, and muzzle distance
-const HOLD = { ar: { l: [0.01, 0.0, 0.27], m: 0.62 }, smg: { l: [0.0, -0.09, 0.1], m: 0.3 }, shotgun: { l: [0, -0.02, 0.31], m: 0.7 }, sniper: { l: [0, -0.02, 0.24], m: 0.86 }, pistol: { l: [0.035, -0.045, -0.015], m: 0.18 } };
+const HOLD = { ar: { l: [0.0, 0.0, 0.21], m: 0.62 }, smg: { l: [0.0, -0.09, 0.1], m: 0.3 }, shotgun: { l: [0, -0.02, 0.25], m: 0.7 }, sniper: { l: [0, -0.02, 0.2], m: 0.86 }, pistol: { l: [0.035, -0.045, -0.015], m: 0.18 } };
 export const muzzleLen = (t) => (HOLD[t] || HOLD.ar).m;
 
 // ------------------------------------------------------------------ posing
@@ -150,7 +150,10 @@ export function animateCharacter(ch, dt, s) {
     wv.visible = true; wv.position.copy(gun); wv.quaternion.copy(gq);
     hand.set(0, -0.055, -0.03).applyQuaternion(gq).add(gun); setArm('R', hand.x, hand.y, hand.z, -0.75, -0.8, -0.25); MQ[B.HandR.i].copy(gq).multiply(eul(0.55, 0.0, 1.05, 'ZYX'));
     const h = HOLD[holding].l; hand.set(h[0], h[1] - 0.035, h[2]); if (s.reload > 0) { const r = s.reload, pull = Math.sin(Math.PI * Math.min(1, r * 1.15)); hand.lerp(v1.set(0.05, -0.12 - 0.22 * Math.sin(Math.PI * r * 2) ** 2, 0.06), pull); }
-    hand.applyQuaternion(gq).add(gun); setArm('L', hand.x + 0.02, hand.y, hand.z - 0.04, 0.7, -0.85, -0.1); MQ[B.HandL.i].copy(gq).multiply(eul(-0.2, 0.3, -0.75, 'ZYX'));
+    hand.applyQuaternion(gq).add(gun); { // slide back along the barrel until the arm can actually get there
+      place('UpArmL'); const o = MP[B.UpArmL.i], reach = 0.5; v2.set(0, 0, 1).applyQuaternion(gq); for (let i = 0; i < 8 && s.reload <= 0 && hand.distanceTo(o) > reach; i++) hand.addScaledVector(v2, -0.025);
+    }
+    setArm('L', hand.x + 0.015, hand.y, hand.z - 0.03, 0.7, -0.85, -0.1); MQ[B.HandL.i].copy(gq).multiply(eul(-0.2, 0.3, -0.75, 'ZYX'));
   } else {
     const tool = ground && D < 0.5 && s.holding, pick = s.holding === 'pickaxe';
     for (let f = 0; f < 2; f++) {
