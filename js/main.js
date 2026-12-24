@@ -61,7 +61,9 @@ let sky = null;
 const baseFov = () => 2 * Math.atan(Math.tan(G.settings.fov * Math.PI / 360) / (16 / 9)) * 180 / Math.PI;
 
 let needsDraw = true, drawing = true; // drawing=false lets tests tick without rasterising
-let autoLevel = 'high', dpr = 1, quality = 'medium', grassMesh = null;
+// No GPU behind WebGL (acceleration off, remote desktop, CI)? Don't make Auto find out the hard way.
+const gpuName = (() => { const gl = renderer.getContext(), x = gl.getExtension('WEBGL_debug_renderer_info'); return String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER)); })();
+let autoLevel = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(gpuName) ? 'low' : 'high', dpr = 1, quality = 'medium', grassMesh = null;
 function applyQuality() {
   const q = G.settings.quality;
   const dev = Math.min(window.devicePixelRatio || 1, 2);
@@ -840,7 +842,7 @@ $('vol').oninput = (e) => { G.settings.volume = +e.target.value; saveSettings();
 // debug/test hook
 window.__osr = {
   G, startMatch, keys, mouse, cam, view,
-  get quality() { return quality; }, setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
+  get quality() { return quality; }, gpuName, autoQuality, setAutoLevel(v) { autoLevel = v; applyQuality(); resize(); }, setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
   // fast-forward the simulation (testing aid)
   tick(n = 1) { for (let i = 0; i < n; i++) { simNow += 33; tick(1 / 30, simNow); } },
   sim(seconds, step = 1 / 30) { const t0 = performance.now(); for (let t = 0; t < seconds && (G.phase === 'play' || G.phase === 'bus'); t += step) updateMatch(step); return performance.now() - t0; },
