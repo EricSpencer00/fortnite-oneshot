@@ -71,6 +71,10 @@ function applyQuality() {
   const sh = quality !== 'low';
   renderer.shadowMap.enabled = sh; sun.castShadow = sh;
   if (grassMesh) grassMesh.visible = quality !== 'low';
+  // Low: simpler ground shading and plain texture filtering, the two biggest per-pixel costs
+  const ground = scene.getObjectByName('ground'), an = quality === 'low' ? 1 : quality === 'medium' ? Math.min(4, aniso) : aniso;
+  if (ground) { if (quality === 'low') ground.material.defines.LOW = 1; else delete ground.material.defines.LOW; }
+  for (const t of Object.values(G.tex || {})) if (t.anisotropy !== an) { t.anisotropy = an; t.needsUpdate = true; }
   const ms = quality === 'high' ? 4096 : 2048;
   if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
   scene.traverse((o) => { if (o.material) { const ms2 = Array.isArray(o.material) ? o.material : [o.material]; ms2.forEach((m) => { m.needsUpdate = true; }); } });

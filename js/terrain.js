@@ -130,13 +130,26 @@ export function makeTerrainMaterial(tex) {
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D t_grass, t_soil, t_sand, t_cliff, t_cobble, t_soil_n, t_cliff_n, t_cobble_n, tHF; uniform vec2 uPois[7]; varying vec3 vWPos; varying vec3 vWNrm; vec3 gN; float gR;
-        vec4 tri(sampler2D t, vec3 p, vec3 n) { vec3 w = pow(abs(n), vec3(4.0)); w /= w.x + w.y + w.z; return texture2D(t, p.yz) * w.x + texture2D(t, p.xz) * w.y + texture2D(t, p.yx) * w.z; }`)
+        #ifdef LOW
+        vec4 tri(sampler2D t, vec3 p, vec3 n) { return texture2D(t, abs(n.x) > abs(n.z) ? p.yz : p.yx); }
+        #else
+        vec4 tri(sampler2D t, vec3 p, vec3 n) { vec3 w = pow(abs(n), vec3(4.0)); w /= w.x + w.y + w.z; return texture2D(t, p.yz) * w.x + texture2D(t, p.xz) * w.y + texture2D(t, p.yx) * w.z; }
+        #endif`)
       .replace('#include <map_fragment>', `
         vec2 w = vWPos.xz; vec3 wn = normalize(vWNrm); vec4 hf = texture2D(tHF, w / ${EXTENT.toFixed(1)} + 0.5);
-        vec3 gA = texture2D(t_grass, w * 0.19).rgb, gB = texture2D(t_grass, w * 0.031 + 0.3).rgb; float br = texture2D(t_grass, w * 0.011).g - 0.5;
+        vec3 gA = texture2D(t_grass, w * 0.19).rgb, gB = texture2D(t_grass, w * 0.031 + 0.3).rgb;
+        #ifdef LOW
+        float br = gB.g - 0.5;
+        #else
+        float br = texture2D(t_grass, w * 0.011).g - 0.5;
+        #endif
         vec3 g = gA * mix(vec3(1.0), gB * 2.6, 0.55) * vec3(1.12, 1.02, 0.80); g = mix(g, g * vec3(1.35, 1.12, 0.72), smoothstep(-0.05, 0.12, br));
         vec3 so = texture2D(t_soil, w * 0.28).rgb, sa = texture2D(t_sand, w * 0.16).rgb * mix(0.94, 1.06, br + 0.5);
-        vec3 cl = tri(t_cliff, vWPos * 0.11, wn).rgb * mix(vec3(1.0), tri(t_cliff, vWPos * 0.027, wn).rgb * 1.9, 0.6); vec3 co = texture2D(t_cobble, w * 0.23).rgb;
+        vec3 cl = tri(t_cliff, vWPos * 0.11, wn).rgb;
+        #ifndef LOW
+        cl *= mix(vec3(1.0), tri(t_cliff, vWPos * 0.027, wn).rgb * 1.9, 0.6);
+        #endif
+        vec3 co = texture2D(t_cobble, w * 0.23).rgb;
         float ns = (gA.g - 0.4) * 1.4;
         float sandW = 1.0 - smoothstep(1.3, 2.7, vWPos.y + ns), rockW = smoothstep(0.83, 0.68, wn.y + ns * 0.12);
         float road = smoothstep(0.22, 0.55, hf.b + ns * 0.35), lav = smoothstep(0.1, 0.5, hf.a), pl = 0.0;
@@ -144,10 +157,14 @@ export function makeTerrainMaterial(tex) {
         float worn = 0.0; for (int i = 0; i < 7; i++) worn = max(worn, 1.0 - smoothstep(18.0, 36.0, distance(w, uPois[i]) + ns * 16.0));
         vec3 col = mix(g, so * 1.05, clamp(worn * 0.55 + lav * 0.8, 0.0, 1.0)); col = mix(col, sa, sandW); col = mix(col, so * 1.12, road * (1.0 - sandW)); col = mix(col, cl, rockW); col = mix(col, co, pl);
         col *= mix(1.0, 0.62, smoothstep(0.35, -0.5, vWPos.y)); // wet shore
+        #ifdef LOW
+        gN = wn; gR = 0.95;
+        #else
         float kS = max(road, max(worn * 0.55, lav)) * (1.0 - rockW) * (1.0 - pl);
         vec3 nS = texture2D(t_soil_n, w * 0.28).rgb, nC = tri(t_cliff_n, vWPos * 0.11, wn).rgb, nP = texture2D(t_cobble_n, w * 0.23).rgb;
         vec2 dn = (nS.rg * 2.0 - 1.0) * kS * 0.8 + (nC.rg * 2.0 - 1.0) * rockW * 1.3 + (nP.rg * 2.0 - 1.0) * pl;
         gN = normalize(wn + vec3(dn.x, 0.0, -dn.y)); gR = mix(0.95, mix(nC.b, nP.b, pl), max(rockW, pl)); gR = mix(gR, 0.35, smoothstep(0.5, -0.1, vWPos.y) * sandW);
+        #endif
         diffuseColor.rgb *= col;`)
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gN, 0.0)).xyz);')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gR;');
@@ -161,7 +178,7 @@ export function buildTerrainMesh(tex) {
   const pos = geo.attributes.position;
   for (let i = 0; i < pos.count; i++) pos.setY(i, grid ? grid[i] : analyticHeight(pos.getX(i), pos.getZ(i)));
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, makeTerrainMaterial(tex));
+  const mesh = new THREE.Mesh(geo, makeTerrainMaterial(tex)); mesh.name = 'ground';
   mesh.receiveShadow = true;
   mesh.matrixAutoUpdate = false;
   return mesh;
