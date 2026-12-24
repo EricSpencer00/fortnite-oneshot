@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import { BOT_COUNT, BOT_NAMES, PLAYER, HEALS, WEAPONS, asset } from './config.js';
 import { G } from './state.js';
 import { buildTerrainMesh, renderMapImage, terrainHeight, buildHeightField } from './terrain.js';
-import { makeGrass, makeWater, addSway, initEnv, updateEnv, setGrassBlockers } from './env.js';
-import { buildWorld, restoreNodes } from './world.js';
-import { moveActor, rayWorld } from './physics.js';
+import { makeGrass, makeWater, leafMaterial, initEnv, updateEnv, setGrassBlockers } from './env.js';
+import { SUN, installAir, makeSky, makePipeline } from './render.js';
+import { loadPack, kitMaterial } from './assets.js';
+import { buildWorld, restoreNodes, updateWorld } from './world.js';
+import { moveActor, rayWorld, groundHeight, queryBox } from './physics.js';
 import { Actor } from './actor.js';
 import { Bot, hearShot } from './bot.js';
-import { SKINS } from './character.js';
-import { loadRobot } from './robot.js';
+import { SKINS, setHeld, animateCharacter } from './character.js';
 import { xp, seedLlamas, spawnSupplyDrop, updateSpecials, updateConfetti, landingPuff, shieldBreakFx, bodyGoneFx, contrail } from './fun.js';
 import { fireWeapon } from './combat.js';
 import { initFx, updateFx, clearFx } from './fx.js';
@@ -16,14 +17,14 @@ import { initAudio, sfx, setVolume, pauseAudio } from './audio.js';
 import { computePlacement, canPlace, placeBuild, showGhost, updateBuilds, clearBuilds } from './build.js';
 import { initStormVisual, newStorm, updateStorm, inStorm, syncStormVisual, makeBusMesh, newBusPath, busPos } from './storm.js';
 import { seedFloorLoot, seedChests, updateLoot, updateChests, nearestLoot, nearestChest, openChest, removeLoot, spawnLoot, clearLoot, dropInventory } from './loot.js';
-import { initHud, updateHud, centerMsg, elimMsg, feed, clearFeed, hitMarker, hurtFlash, damageNumber, showBigMap, lootPrompt, showHud, iconUrl } from './hud.js';
+import { initHud, updateHud, centerMsg, elimMsg, feed, clearFeed, hitMarker, hurtFlash, damageNumber, showBigMap, lootPrompt, showHud, iconUrl, makeIcons } from './hud.js';
 
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ settings
 try { Object.assign(G.settings, JSON.parse(localStorage.getItem('osr-settings') || '{}')); } catch (e) { /* private mode */ }
 // a hand-edited or stale save must not break aiming
-for (const [k, lo, hi, def] of [['sens', 0.2, 3, 1], ['volume', 0, 1, 0.6], ['fov', 60, 110, 80]]) {
+for (const [k, lo, hi, def] of [['sens', 0.2, 3, 1], ['volume', 0, 1, 0.6], ['fov', 70, 120, 92]]) {
   const v = Number(G.settings[k]); G.settings[k] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
 }
 if (!['auto', 'low', 'medium', 'high'].includes(G.settings.quality)) G.settings.quality = 'auto';
@@ -37,7 +38,7 @@ function saveSettings() { try { localStorage.setItem('osr-settings', JSON.string
 // ------------------------------------------------------------------ renderer
 const canvas = $('game');
 let renderer;
-try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }); }
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance', stencil: false, depth: false }); }
 catch (e) { $('loading').textContent = 'This game needs WebGL 2. Turn on hardware acceleration in your browser, then reload.'; $('loading').classList.add('error'); throw e; }
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); if (G.phase === 'play' || G.phase === 'bus') pause(true); });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -45,38 +46,42 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 G.renderer = renderer;
 const scene = new THREE.Scene();
 G.scene = scene;
-const camera = new THREE.PerspectiveCamera(G.settings.fov, innerWidth / innerHeight, 0.1, 2500);
+const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.08, 3200);
 G.camera = camera;
-const FOG = 0xbcdcf2;
-scene.fog = new THREE.Fog(FOG, 140, 520);
-scene.background = new THREE.Color(0x8cc8f0);
-
-const hemi = new THREE.HemisphereLight(0xd8efff, 0x5d7a45, 1.55);
-scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xfff0d2, 2.3);
-sun.position.set(60, 120, 40);
-sun.shadow.camera.left = -70; sun.shadow.camera.right = 70; sun.shadow.camera.top = 70; sun.shadow.camera.bottom = -70;
-sun.shadow.camera.near = 10; sun.shadow.camera.far = 320;
-sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.6;
+installAir(); // before any material compiles
+scene.fog = new THREE.FogExp2(0xe8c49a, 0.0017);
+const hemi = new THREE.HemisphereLight(0xa9c8ea, 0x9a7646, 0.85); scene.add(hemi);
+const sun = new THREE.DirectionalLight(0xffc27e, 5.4);
+sun.shadow.camera.left = sun.shadow.camera.bottom = -58; sun.shadow.camera.right = sun.shadow.camera.top = 58;
+sun.shadow.camera.near = 20; sun.shadow.camera.far = 420; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.05; sun.shadow.radius = 2.2;
 scene.add(sun, sun.target);
+const pipeline = makePipeline(renderer, scene, camera); G.pipeline = pipeline;
+let sky = null;
+// the slider is the horizontal angle on a 16:9 screen; three wants the vertical one
+const baseFov = () => 2 * Math.atan(Math.tan(G.settings.fov * Math.PI / 360) / (16 / 9)) * 180 / Math.PI;
 
 let needsDraw = true, drawing = true; // drawing=false lets tests tick without rasterising
-let dpr = 1, quality = 'medium', grassMesh = null;
+let autoLevel = 'high', dpr = 1, quality = 'medium', grassMesh = null;
 function applyQuality() {
   const q = G.settings.quality;
   const dev = Math.min(window.devicePixelRatio || 1, 2);
-  quality = q === 'auto' ? (dev > 1.5 && innerWidth * innerHeight > 2e6 ? 'medium' : 'high') : q;
+  quality = q === 'auto' ? autoLevel : q;
   dpr = quality === 'low' ? Math.min(dev, 0.75) : quality === 'medium' ? Math.min(dev, 1) : Math.min(dev, 1.5);
   renderer.setPixelRatio(dpr);
   const sh = quality !== 'low';
   renderer.shadowMap.enabled = sh; sun.castShadow = sh;
   if (grassMesh) grassMesh.visible = quality !== 'low';
-  const ms = quality === 'high' ? 2048 : 1024;
+  // Low: simpler ground shading and plain texture filtering, the two biggest per-pixel costs
+  const ground = scene.getObjectByName('ground'), an = quality === 'low' ? 1 : quality === 'medium' ? Math.min(4, aniso) : aniso;
+  if (ground) { if (quality === 'low') ground.material.defines.LOW = 1; else delete ground.material.defines.LOW; }
+  for (const t of Object.values(G.tex || {})) if (t.anisotropy !== an) { t.anisotropy = an; t.needsUpdate = true; }
+  const ms = quality === 'high' ? 4096 : 2048;
   if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
   scene.traverse((o) => { if (o.material) { const ms2 = Array.isArray(o.material) ? o.material : [o.material]; ms2.forEach((m) => { m.needsUpdate = true; }); } });
 }
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
+  pipeline.configure(quality, innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   needsDraw = true;
@@ -86,56 +91,31 @@ addEventListener('resize', resize);
 // ------------------------------------------------------------------ assets
 const loader = new THREE.TextureLoader();
 const aniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-function fallbackTex(color) {
-  const c = document.createElement('canvas'); c.width = c.height = 4;
-  const x = c.getContext('2d'); x.fillStyle = color; x.fillRect(0, 0, 4, 4);
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+function loadTex(name, srgb = true) {
+  return new Promise((res, rej) => loader.load(asset(`tex/${name}.webp`), (t) => {
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; res(t);
+  }, undefined, () => rej(new Error(`texture ${name}`))));
 }
-function loadTex(name, fallback, repeat = true) {
-  return new Promise((res) => {
-    loader.load(asset(`${name}.webp`), (t) => {
-      t.colorSpace = THREE.SRGBColorSpace;
-      if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; }
-      res(t);
-    }, undefined, () => { const t = fallbackTex(fallback); if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping; res(t); });
-  });
-}
-
 async function loadAssets() {
-  const names = { grass: '#5cb83a', sand: '#e8d49a', rock: '#8a8a8a', wood: '#a0703c', brick: '#b5523b', metal: '#b8c2cc', roof: '#b4553a', leaves: '#3f9a35', bark: '#6b4423', chest: '#c48a2c', dirt: '#8b6a45' };
-  const tex = {};
-  const total = Object.keys(names).length + 2; let done = 0;
-  const step = (v) => { $('loadbar').style.width = `${Math.round(++done / total * 90)}%`; return v; };
-  const robot = loadRobot(asset('robot.glb')).catch((e) => console.warn('robot model failed, using blocky characters', e)).then(step);
-  const skyP = loadTex('sky', '#8cc8f0', false).then(step);
-  await Promise.all(Object.entries(names).map(async ([k, c]) => { tex[k] = step(await loadTex(k, c)); }));
-  const sky = await skyP;
-  await robot;
-  if (sky.image && sky.image.width > 8) {
-    sky.mapping = THREE.EquirectangularReflectionMapping;
-    scene.background = sky;
-    // match fog to the sky just below the horizon so distant water melts into it
-    try {
-      const c = document.createElement('canvas'); c.width = 64; c.height = 32;
-      const x = c.getContext('2d'); x.drawImage(sky.image, 0, 0, 64, 32);
-      const d = x.getImageData(0, 17, 64, 2).data;
-      let r = 0, g = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; g += d[i + 1]; b += d[i + 2]; }
-      const n = d.length / 4;
-      scene.fog.color.setRGB(r / n / 255, g / n / 255, b / n / 255, THREE.SRGBColorSpace);
-    } catch (e) { /* keep default fog */ }
-  }
-  return tex;
+  const names = ['plaster', 'tiles', 'cobble', 'grass', 'soil', 'sand', 'cliff', 'planks', 'blocks', 'sheet', 'bark', 'leaves'], normals = ['plaster', 'tiles', 'cobble', 'soil', 'cliff', 'planks', 'blocks', 'sheet'].map((n) => n + '_n');
+  const tex = {}, jobs = [...names.map((n) => loadTex(n).then((t) => { tex[n] = t; })), ...normals.map((n) => loadTex(n, false).then((t) => { tex[n] = t; })), loadPack('kit'), loadPack('foliage'), loadPack('islander')]; let done = 0;
+  await Promise.all(jobs.map((j) => j.then(() => { $('loadbar').style.width = `${Math.round(++done / jobs.length * 88)}%`; })));
+  tex.leaves.wrapS = tex.leaves.wrapT = THREE.ClampToEdgeWrapping; return tex;
 }
 
 function makeMats(tex) {
-  const L = (o) => new THREE.MeshLambertMaterial(o);
+  // colour + packed normal (xy) and roughness (z)
+  const pbr = (n, o = {}, k = 1) => {
+    const m = new THREE.MeshStandardMaterial({ map: tex[n], normalMap: tex[n + '_n'], normalScale: new THREE.Vector2(k, k), roughness: 1, ...o });
+    m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', 'vec3 mapN = vec3(texture2D(normalMap, vNormalMapUv).xy * 2.0 - 1.0, 0.0); mapN.z = sqrt(max(0.05, 1.0 - dot(mapN.xy, mapN.xy)));')).replace('#include <roughnessmap_fragment>', 'float roughnessFactor = texture2D(normalMap, vNormalMapUv).b;'); };
+    m.customProgramCacheKey = () => 'pbr'; return m;
+  };
+  const V = { vertexColors: true };
   return {
-    brick: L({ map: tex.brick }), wood: L({ map: tex.wood }), roof: L({ map: tex.roof }),
-    floor: L({ map: tex.wood, color: 0xc9a27a }), trim: L({ color: 0xf2efe6 }),
-    crate: L({ map: tex.wood, color: 0xd9a566 }), bark: L({ map: tex.bark }), leaves: L({ map: tex.leaves, flatShading: true }), rock: L({ map: tex.rock, flatShading: true }),
-    bush: L({ map: tex.leaves, color: 0xb8e09a, flatShading: true }),
-    glass: L({ color: 0x9fd6ff, transparent: true, opacity: 0.6 }), tire: L({ color: 0x222222 }),
-    build_wood: L({ map: tex.wood }), build_stone: L({ map: tex.brick, color: 0xd8d8d8 }), build_metal: L({ map: tex.metal }),
+    plaster: pbr('plaster', V, 0.55), tiles: pbr('tiles', V, 1.1), cobble: pbr('cobble', V), blocks: pbr('plaster', { ...V, color: 0xe9d9ba }, 0.35), dark: new THREE.MeshStandardMaterial({ color: 0x15110d, roughness: 0.4 }),
+    trunk: kitMaterial(), kitPaint: kitMaterial(0xffffff), isle: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }),
+    leaf_pine: leafMaterial(tex.leaves, 0x2c3f1a, 0x6f8234, 0.10), leaf_cypress: leafMaterial(tex.leaves, 0x1c2f1a, 0x4a6230, 0.16), leaf_olive: leafMaterial(tex.leaves, 0x4e5a3c, 0xa3ab80, 0.09), leaf_shrub: leafMaterial(tex.leaves, 0x33491f, 0x7d9148, 0.05),
+    build_wood: pbr('planks'), build_stone: pbr('blocks'), build_metal: pbr('sheet', { metalness: 0.35 }),
   };
 }
 
@@ -211,7 +191,7 @@ document.addEventListener('pointerlockchange', () => {
 
 // ------------------------------------------------------------------ player view state
 const view = { building: null, prompt: null, progress: null, spread: 0, scoped: false, inStorm: false, camYaw: 0, hideCross: false };
-const cam = { yaw: 0, pitch: -0.1, dist: 4, fov: G.settings.fov, shake: 0 };
+const cam = { yaw: 0, pitch: -0.1, dist: 4, fov: 58, shake: 0, side: 0.6, up: 0.2 };
 let jumpT = 0, coyoteT = 0, clickT = 0, recoilP = 0, eyeY = 0, humT = 0;
 let bloom = 0, lastPlaced = '', mapOpen = false, buildCd = 0, stepAcc = 0, lastKillT = -99, combo = 0;
 
@@ -226,12 +206,24 @@ function onKey(code) {
     if (n >= 1 && n <= 6) { view.building = null; p.equip(n === 1 ? -1 : n - 2); sfx.click(); }
   }
   if (code === 'KeyQ') toggleBuild('wall');
-  if (code === 'KeyX') toggleBuild('floor');
-  if (code === 'KeyC') toggleBuild('ramp');
+  if (code === 'KeyF') toggleBuild('floor');
+  if (code === 'KeyV') toggleBuild('ramp');
+  if (code === 'KeyC') startSlide(p);
   if (code === 'KeyG') { p.matSel = (p.matSel + 1) % 3; sfx.click(); }
   if (code === 'KeyR') { if (p.startReload()) sfx.reload(); }
   if (code === 'KeyE') interact(p);
   if (code === 'KeyB' && p.mode === 'ground') { p.emote = !p.emote; if (p.emote) { view.building = null; sfx.emote(); } }
+}
+function startSlide(p) {
+  if (p.mode !== 'ground' || p.slideT > 0 || p.mantle) return;
+  const v = Math.hypot(p.vel.x, p.vel.z); if (v < 6.6 || !p.onGround) return;
+  p.slideT = 0.8; p.healT = 0; slideDir.set(p.vel.x / v, 0, p.vel.z / v); sfx.slide(); landingPuff(p.pos);
+}
+// pull up onto a ledge in front of us that's too high to jump cleanly
+function tryMantle(p) {
+  const x = p.pos.x + Math.sin(cam.yaw) * 0.85, z = p.pos.z + Math.cos(cam.yaw) * 0.85, y = groundHeight(x, z, p.pos.y, 0.2, 2.25), h = y - p.pos.y;
+  if (h < 0.75 || h > 2.25 || queryBox(x - 0.4, z - 0.4, x + 0.4, z + 0.4).some((c) => !c.noBlock && !c.ramp && c.maxY > y + 0.1 && c.minY < y + 1.75)) return false;
+  p.mantle = { from: p.pos.clone(), to: new THREE.Vector3(x, y, z), t: 0, d: 0.24 + h * 0.1 }; p.vel.set(0, 0, 0); jumpT = 0; sfx.mantle(); return true;
 }
 function toggleBuild(piece) {
   if (G.player.mode !== 'ground') return;
@@ -245,7 +237,7 @@ function interact(p) {
   const c = nearestChest(p.pos, 2.8);
   if (c) {
     openChest(c, p);
-    if (c.kind === 'llama') { sfx.llama(); xp('Loot Llama', 50); }
+    if (c.kind === 'llama') { sfx.llama(); xp('Golden goat', 50); }
     else if (c.kind === 'drop') { sfx.chest(); xp('Supply Drop', 30); }
     else { sfx.chest(); xp('Chest', 10); }
     return;
@@ -279,7 +271,7 @@ function jumpFromBus(p) {
 }
 
 // ------------------------------------------------------------------ player update
-const fwd = new THREE.Vector3(), rightV = new THREE.Vector3(), tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
+const slideDir = new THREE.Vector3(), fwd = new THREE.Vector3(), rightV = new THREE.Vector3(), tmp = new THREE.Vector3(), tmp2 = new THREE.Vector3();
 const camFwd = new THREE.Vector3(), pivot = new THREE.Vector3(), muzzle = new THREE.Vector3();
 
 function updatePlayer(dt) {
@@ -336,34 +328,48 @@ function updatePlayer(dt) {
     p.noGravity = true;
     p.yaw = cam.yaw; p.pitch = 0;
     moveActor(p, dt, PLAYER.radius, PLAYER.height);
-    if (p.onGround) { p.mode = 'ground'; p.noGravity = false; p.vel.set(0, 0, 0); landingPuff(p.pos); sfx.land(); cam.shake = 0.35; xp('Landed', 10); centerMsg('Find a weapon! <span style="color:#ffd23f">[E]</span> to pick up', 3); }
+    if (p.onGround) { p.mode = 'ground'; p.noGravity = false; p.vel.set(0, 0, 0); landingPuff(p.pos); sfx.land(); cam.shake = 0.35; xp('Landed', 10); centerMsg('Find a weapon! <kbd>E</kbd> to pick up', 3); }
     return;
   }
 
   // ---- ground
+  if (p.mantle) {
+    const m = p.mantle; m.t += dt; const k = Math.min(1, m.t / m.d), a = Math.min(1, k * 1.5), b = Math.max(0, (k - 0.35) / 0.65);
+    p.pos.set(m.from.x + (m.to.x - m.from.x) * b, m.from.y + (m.to.y - m.from.y) * (1 - (1 - a) ** 2), m.from.z + (m.to.z - m.from.z) * b); p.yaw = cam.yaw; p.pitch = cam.pitch;
+    if (k >= 1) { p.mantle = null; p.vel.copy(fwd).multiplyScalar(iz > 0 ? 5 : 0); p.onGround = true; } return;
+  }
   const ads = mouse.r && !view.building && p.weapon && !p.weapon.melee && p.reloadT <= 0;
   const sprint = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && iz > 0 && !ads && p.healT <= 0;
-  let speed = sprint ? PLAYER.sprint : PLAYER.walk;
+  p.crouch = keys.has('KeyC') && p.slideT <= 0 && !view.building;
+  let speed = p.crouch ? PLAYER.crouch : sprint ? PLAYER.sprint : PLAYER.walk;
   if (ads) speed *= PLAYER.adsMul;
   if (p.healT > 0) speed *= 0.45;
-  const accel = p.onGround ? 14 : 3;
+  const accel = p.onGround ? 14 : 2.4;
+  if (p.slideT > 0) {
+    p.slideT -= dt; const n = p.onGround ? 1 : 0.4; slideDir.addScaledVector(tmp, dt * 1.6 * n).normalize(); speed = PLAYER.slide * (0.45 + 0.55 * Math.max(0, p.slideT / 0.8)); tmp.copy(slideDir);
+    // downhill keeps you going
+    const drop = terrainHeight(p.pos.x, p.pos.z) - terrainHeight(p.pos.x + slideDir.x, p.pos.z + slideDir.z); if (drop > 0.12 && keys.has('KeyC')) p.slideT = Math.min(0.8, p.slideT + dt * (0.6 + drop * 2)); if (p.slideT <= 0 || speed < 4) p.slideT = 0;
+  }
   p.vel.x += (tmp.x * speed - p.vel.x) * Math.min(1, dt * accel);
   p.vel.z += (tmp.z * speed - p.vel.z) * Math.min(1, dt * accel);
   view.sprinting = sprint;
   // forgiving jumps: a press just before landing or just after leaving a ledge still counts
   coyoteT = p.onGround ? PLAYER.coyote : coyoteT - dt;
-  if ((keys.has('Space') || jumpT > 0) && coyoteT > 0 && p.vel.y <= 0.01) { p.vel.y = PLAYER.jump; p.onGround = false; jumpT = coyoteT = 0; sfx.jump(); }
+  if ((keys.has('Space') || jumpT > 0) && coyoteT > 0 && p.vel.y <= 0.01) { if (!(iz > 0 && tryMantle(p))) { p.vel.y = PLAYER.jump; p.onGround = false; p.slideT = 0; jumpT = coyoteT = 0; sfx.jump(); } }
+  else if (!p.onGround && iz > 0 && keys.has('Space') && p.bumped && p.vel.y < 4) tryMantle(p); // grab the ledge mid-jump
+  if (p.mantle) return;
+  p.bumped = false;
   if (p.pos.y < 0.3) { const k = Math.exp(-5 * dt); p.vel.x *= k; p.vel.z *= k; } // wading
   // any action cancels an emote
   if (p.emote && (ix || iz || mouse.l || keys.has('Space') || mouse.r)) p.emote = false;
   const wasAir = !p.onGround;
   p.landSpeed = 0;
-  moveActor(p, dt, PLAYER.radius, PLAYER.height);
+  moveActor(p, dt, PLAYER.radius, PLAYER.height - (p.slideT > 0 || p.crouch ? 0.45 : 0));
   if (wasAir && p.onGround && p.landSpeed > 11) { landingPuff(p.pos); sfx.land(); cam.shake = Math.min(0.5, cam.shake + p.landSpeed * 0.02); }
   if (!p.emote) { p.yaw = cam.yaw; p.pitch = cam.pitch; }
   // footsteps
   const hs = Math.hypot(p.vel.x, p.vel.z);
-  if (p.onGround && hs > 1) { stepAcc += hs * dt; if (stepAcc > 2.3) { stepAcc = 0; sfx.step(); } }
+  if (p.onGround && hs > 1 && p.slideT <= 0 && !p.crouch) { stepAcc += hs * dt; if (stepAcc > 2.3) { stepAcc = 0; sfx.step(); } }
 
   // auto pickup ammo/mats
   for (const l of G.loot) {
@@ -381,7 +387,7 @@ function updatePlayer(dt) {
 
   // prompts
   const ch = nearestChest(p.pos, 2.8);
-  if (ch) view.prompt = ch.kind === 'llama' ? { html: '<kbd>E</kbd>Smash Loot Llama', color: '#b35cf0' } : ch.kind === 'drop' ? { html: '<kbd>E</kbd>Open Supply Drop', color: '#55aaff' } : { html: '<kbd>E</kbd>Open chest', color: '#ffd23f' };
+  if (ch) view.prompt = ch.kind === 'llama' ? { html: '<kbd>E</kbd>Break the golden goat', color: '#e0b04a' } : ch.kind === 'drop' ? { html: '<kbd>E</kbd>Open supply drop', color: '#5fc6cf' } : { html: '<kbd>E</kbd>Open chest', color: '#e0b04a' };
   else {
     const l = nearestLoot(p.pos, 2.6, needsKey);
     if (l) view.prompt = lootPrompt(l);
@@ -417,14 +423,14 @@ function updatePlayer(dt) {
         p.fireCd = w.rate + (p.fireCd > -dt ? p.fireCd : 0); // carry the remainder: same fire rate at 30 and 144 fps
         camFwd.set(Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch));
         const moveK = Math.hypot(p.vel.x, p.vel.z) / PLAYER.sprint;
-        let spread = (ads ? w.adsSpread : w.spread) * (1 + moveK * 0.8) * (p.onGround ? 1 : 1.8) + bloom;
+        let spread = (ads ? w.adsSpread : w.spread) * (p.crouch ? 0.7 : 1) * (1 + moveK * 0.8) * (p.onGround ? 1 : 1.8) + bloom;
         if (w.scope && !scopedNow()) spread = w.spread * 1.5;
         // start the aim ray level with the player so nothing behind them blocks it
         const o = camera.position;
         const chest = p.chest;
         const skip = Math.max(0, tmp.subVectors(chest, o).dot(camFwd));
         tmp2.copy(o).addScaledVector(camFwd, skip);
-        muzzle.copy(chest).addScaledVector(fwd, 0.7).addScaledVector(rightV, 0.28); muzzle.y += 0.25;
+        p.muzzlePos(muzzle);
         if (w.melee) {
           // swing from the body toward whatever the crosshair is on (camera ray is offset by the shoulder)
           const hit = rayWorld(tmp2.x, tmp2.y, tmp2.z, camFwd.x, camFwd.y, camFwd.z, 4);
@@ -456,16 +462,16 @@ function panOf(v) {
 
 function scopedNow() {
   const p = G.player, w = p.weapon;
-  return !!(w && w.scope && mouse.r && !view.building && p.mode === 'ground' && p.reloadT <= 0 && cam.fov < G.settings.fov * 0.5);
+  return !!(w && w.scope && mouse.r && !view.building && p.mode === 'ground' && p.reloadT <= 0 && cam.fov < baseFov() * 0.5);
 }
 
 // ------------------------------------------------------------------ camera
 function updateCamera(dt) {
   const p = G.player;
-  let dist = 4.2, side = 0.95, up = 0.35, targetFov = G.settings.fov;
+  let dist = 2.9, side = 0.62, up = 0.22, targetFov = baseFov();
   const w = p.weapon;
-  if (p.mode === 'bus') { dist = 34; side = 0; up = 14; }
-  else if (p.mode === 'sky' || p.mode === 'glide') { dist = 8; side = 0; up = 1.2; }
+  if (p.mode === 'bus') { dist = 26; side = 0; up = 7; }
+  else if (p.mode === 'sky' || p.mode === 'glide') { dist = 5.6; side = 0; up = 0.9; }
   else if (!p.alive) { dist = 7; side = 0; up = 1.5; }
   else if (G.won && G.phase === 'end') {
     // victory: slow orbit around the dancing champion
@@ -473,20 +479,21 @@ function updateCamera(dt) {
     p.yaw = cam.yaw + Math.PI;
   }
   else if (p.emote) { dist = 5; side = 0; up = 0.3; }
-  else if (mouse.r && w && !w.melee && !view.building && p.reloadT <= 0) { dist = w.scope ? 0.5 : 1.7; side = w.scope ? 0 : 1.05; up = w.scope ? 0.35 : 0.2; targetFov = G.settings.fov * w.zoom; }
-  if (view.sprinting && p.mode === 'ground' && p.alive && Math.hypot(p.vel.x, p.vel.z) > PLAYER.walk) targetFov += 6;
-  cam.dist += (dist - cam.dist) * Math.min(1, dt * 12);
+  else if (mouse.r && w && !w.melee && !view.building && p.reloadT <= 0) { dist = w.scope ? 0.4 : 1.45; side = w.scope ? 0 : 0.7; up = w.scope ? 0.25 : 0.12; targetFov = baseFov() * w.zoom; }
+  if (view.sprinting && p.mode === 'ground' && p.alive && Math.hypot(p.vel.x, p.vel.z) > PLAYER.walk) targetFov += 5; if (p.slideT > 0) targetFov += 7;
+  const ck = 1 - Math.exp(-11 * dt); cam.dist += (dist - cam.dist) * ck; cam.side += (side - cam.side) * ck; cam.up += (up - cam.up) * ck;
+  const bobK = p.mode === 'ground' && p.onGround && p.alive ? Math.min(1, Math.hypot(p.vel.x, p.vel.z) / 8) : 0, bph = p.ch.g.ph * Math.PI * 2;
   cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 14);
   if (Math.abs(camera.fov - cam.fov) > 0.01) { camera.fov = cam.fov; camera.updateProjectionMatrix(); }
 
   // glide over steps and kerbs instead of snapping the view up them
   if (p.mode !== 'ground' || Math.abs(p.pos.y - eyeY) > 1.2 || !p.onGround) eyeY = p.pos.y;
   else eyeY += (p.pos.y - eyeY) * Math.min(1, dt * 18);
-  pivot.set(p.pos.x, eyeY + (p.mode === 'bus' ? 2 : 1.55), p.pos.z);
+  pivot.set(p.pos.x, eyeY + (p.mode === 'bus' ? 2 : 1.5 - p.duck * 0.85) + Math.cos(bph * 2) * 0.022 * bobK, p.pos.z);
   camFwd.set(Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch));
   rightV.set(-Math.cos(cam.yaw), 0, Math.sin(cam.yaw));
   // shoulder point, then pull back along view — both collision checked
-  tmp.copy(pivot).addScaledVector(rightV, side); tmp.y += up;
+  tmp.copy(pivot).addScaledVector(rightV, cam.side + Math.sin(bph) * 0.018 * bobK); tmp.y += cam.up;
   tmp2.subVectors(tmp, pivot); let len = tmp2.length();
   if (len > 0.01) {
     tmp2.divideScalar(len);
@@ -505,15 +512,19 @@ function updateCamera(dt) {
     camera.position.y += (Math.random() - 0.5) * cam.shake * 0.15;
   }
   tmp.copy(camera.position).add(camFwd);
-  camera.lookAt(tmp);
+  camera.lookAt(tmp); camera.rotateZ((p.slideT > 0 ? 0.035 : 0) + Math.sin(bph) * 0.0022 * bobK);
   view.camYaw = cam.yaw;
   view.scoped = scopedNow();
   // hide our own model if the camera is inside it
   p.ch.root.visible = p.alive && p.mode !== 'bus' && !view.scoped && d > 0.6;
 
-  // shadows follow the player
-  sun.target.position.copy(p.pos);
-  sun.position.copy(p.pos).add(tmp.set(60, 120, 40));
+  aimSun(p.pos.x + Math.sin(cam.yaw) * 26, p.pos.y, p.pos.z + Math.cos(cam.yaw) * 26);
+}
+// keep the shadow map over what's in view, snapped to its texels so edges don't crawl
+const sunR = new THREE.Vector3(), sunU = new THREE.Vector3();
+function aimSun(x, y, z) {
+  sunR.crossVectors(THREE.Object3D.DEFAULT_UP, SUN).normalize(); sunU.crossVectors(SUN, sunR); const px = 116 / sun.shadow.mapSize.x; tmp.set(x, y, z);
+  const a = Math.round(tmp.dot(sunR) / px) * px, b = Math.round(tmp.dot(sunU) / px) * px, c = tmp.dot(SUN); sun.target.position.set(0, 0, 0).addScaledVector(sunR, a).addScaledVector(sunU, b).addScaledVector(SUN, c); sun.position.copy(sun.target.position).addScaledVector(SUN, 200);
 }
 
 // ------------------------------------------------------------------ match flow
@@ -542,10 +553,10 @@ function startMatch() {
   busMesh.visible = true;
   view.building = null; mapOpen = false; showBigMap(false);
   G.phase = 'bus';
-  $('menu').classList.add('hidden'); $('end').classList.add('hidden'); $('pause').classList.add('hidden');
+  document.body.classList.add('playing'); $('menu').classList.add('hidden'); $('end').classList.add('hidden'); $('pause').classList.add('hidden');
   showHud(true);
   lockPointer();
-  centerMsg('Battle Bus is flying over the island', 3);
+  centerMsg('Pick your landing', 3);
   feed('Match started — 30 players');
 }
 
@@ -568,11 +579,11 @@ function endMatch(win, killer) {
   mouse.l = mouse.r = false; view.building = null; showGhost(null); if (mapOpen) showBigMap(mapOpen = false);
   if (document.pointerLockElement) document.exitPointerLock();
   const place = win ? 1 : G.alive + 1;
-  if (win) { G.won = true; p.emote = true; p.vel.set(0, 0, 0); xp('Victory Royale!', 300); centerMsg('<span style="color:#ffd23f;font-size:56px">#1 VICTORY ROYALE</span>', 3.5); }
+  if (win) { G.won = true; p.emote = true; p.vel.set(0, 0, 0); xp('Victory', 300); centerMsg('<span class="win">Last one standing</span>', 3.5); }
   else if (place <= 10) xp('Top 10', 60);
   $('end').classList.toggle('win', win);
   $('end-place').textContent = '#' + place;
-  $('end-title').textContent = win ? 'VICTORY ROYALE' : place <= 5 ? 'SO CLOSE!' : 'ELIMINATED';
+  $('end-title').textContent = win ? 'Last one standing' : place <= 5 ? 'So close' : 'Eliminated';
   $('end-sub').textContent = win ? 'You outlasted everyone on the island.' : killer ? `Eliminated by ${killer.name}${WEAPONS[p.killedWith] ? ` with ${WEAPONS[p.killedWith].name}` : ''} — they had ${Math.ceil(killer.health + killer.shield)} HP left` : 'The storm got you.';
   $('end-stats').innerHTML = `<div><b>${p.kills}</b>Elims</div><div><b>${Math.round(G.stats.damage)}</b>Damage</div><div><b>${fmt(G.time)}</b>Survived</div><div class="xp"><b>${G.stats.xp}</b>XP earned</div>`;
   if (win) sfx.victory();
@@ -620,10 +631,10 @@ G.onShieldBreak = (victim, shooter) => {
   if (shooter.isPlayer || victim.isPlayer) sfx.shieldBreak();
 };
 G.onStormEvent = (e) => {
-  if (e === 'shrink') { centerMsg('<span style="color:#d6a8ff">The storm is closing in!</span>', 3); sfx.storm(); }
+  if (e === 'shrink') { centerMsg('The storm is closing in', 3); sfx.storm(); }
   else {
     if (G.player.alive) xp('Storm survived', 20);
-    if (G.storm.phase === 1 || G.storm.phase === 3) { spawnSupplyDrop(); centerMsg('<span style="color:#7fc4ff">Supply drop incoming!</span> Look for the blue beam', 3.5); }
+    if (G.storm.phase === 1 || G.storm.phase === 3) { spawnSupplyDrop(); centerMsg('Supply drop inbound. Follow the light', 3.5); }
     else centerMsg('Storm eye formed — get to the safe zone', 3);
   }
 };
@@ -636,7 +647,7 @@ function updateMatch(dt) {
     const b = G.bus;
     b.t += dt;
     busPos(b, b.t, busMesh.position);
-    busMesh.rotation.y = b.yaw;
+    busMesh.rotation.set(0, b.yaw, Math.sin(b.t * 0.7) * 0.025); busMesh.userData.props.forEach((q, i) => { q.rotation.z = b.t * (i ? 41 : 39); });
     const k = b.t / b.dur;
     for (const bot of bots) {
       if (bot.mode === 'bus') {
@@ -684,10 +695,11 @@ function makePlayer() {
 
 // ------------------------------------------------------------------ loop
 let simNow = 0, blockT = 0;
-let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsCheckT = 0;
+let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsSkip = 3;
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = (now - last) / 1000; last = now;
+  autoQuality(dt);
   if (dt > 0.05) dt = 0.05;
   tick(dt, now);
 }
@@ -719,27 +731,46 @@ function tick(dt, now) {
     updateFx(dt);
     updateHud(dt, view);
     mouse.lPressed = false;
-    autoQuality(dt);
-  } else if (!needsDraw) return; // the menu covers the canvas and the pause screen is a still: don't burn the GPU
-  needsDraw = G.phase === 'play' || G.phase === 'bus' || G.phase === 'end';
-  if (drawing) renderer.render(scene, camera);
+  } else if (G.phase === 'menu' && ready) menuScene(dt, now / 1000);
+  else if (!needsDraw) return; // the pause screen is a still: don't burn the GPU
+  needsDraw = G.phase !== 'paused';
+  if (!drawing) return;
+  if (sky) sky.material.uniforms.uTime.value = now / 1000;
+  if (G.world) updateWorld(G.world, camera.position, dt);
+  const gr = pipeline.grade; gr.storm += ((view.inStorm && G.phase !== 'menu' ? 1 : 0) - gr.storm) * Math.min(1, dt * 3); gr.hurt = G.phase === 'menu' ? 0 : view.hurt || 0;
+  pipeline.render(now / 1000);
+}
+
+// The title screen is the game: an islander on the headland, late light, camera drifting.
+let ready = false; const MENU = { x: 0, z: 0, yaw: 0 };
+function menuScene(dt, t) {
+  const p = G.player; if (!MENU.set) placeMenu();
+  p.pos.set(MENU.x, terrainHeight(MENU.x, MENU.z), MENU.z); p.vel.set(0, 0, 0); p.ch.root.visible = true; p.ch.root.position.copy(p.pos); const a = MENU.yaw + Math.sin(t * 0.13) * 0.10; p.ch.root.rotation.y = MENU.yaw + 0.55;
+  setHeld(p.ch, 'menu', 'ar', 4); p.ch.lod = 0;
+  animateCharacter(p.ch, dt, { lower: 0.3, airT: 0, vy: 0, moveYaw: 0, speed: 0, onGround: true, pitch: 0.02, yaw: 0, mode: 'ground', holding: 'ar', kick: 0, swing: 0, emote: false, dead: false, crouch: false, slide: false, reload: 0 });
+  camera.position.set(p.pos.x + Math.sin(a) * 3.0, p.pos.y + 1.28 + Math.sin(t * 0.21) * 0.05, p.pos.z + Math.cos(a) * 3.0);
+  const right = tmp.set(Math.cos(a), 0, -Math.sin(a)), wide = innerWidth / innerHeight > 1.2; tmp2.copy(p.pos).addScaledVector(right, wide ? -0.95 : 0); tmp2.y += 1.42; camera.lookAt(tmp2);
+  if (camera.fov !== 46) { camera.fov = 46; camera.updateProjectionMatrix(); cam.fov = baseFov(); } aimSun(p.pos.x - Math.sin(a) * 30, p.pos.y, p.pos.z - Math.cos(a) * 30);
+}
+function placeMenu() {
+  MENU.set = true; const q = new URLSearchParams(location.search).get('menu'); [MENU.x, MENU.z, MENU.yaw] = q ? q.split(',').map(Number) : [-150, 152, -2.2];
 }
 
 
-function autoQuality(dt) {
-  if (G.settings.quality !== 'auto' || G.phase !== 'play') return;
-  fpsAcc += dt; fpsN++;
-  fpsCheckT += dt;
-  if (fpsCheckT < 3) return;
-  const fps = fpsN / fpsAcc;
-  fpsAcc = 0; fpsN = 0; fpsCheckT = 0;
-  if (fps < 48 && dpr > 0.6) {
-    if (dpr > 1) dpr = Math.max(1, dpr - 0.25);
-    else if (renderer.shadowMap.enabled) { renderer.shadowMap.enabled = false; sun.castShadow = false; scene.traverse((o) => { if (o.material && !Array.isArray(o.material)) o.material.needsUpdate = true; }); }
-    else if (grassMesh && grassMesh.visible) grassMesh.visible = false;
-    else dpr = Math.max(0.6, dpr - 0.15);
-    renderer.setPixelRatio(dpr); resize();
-  }
+// Auto graphics: judged on real elapsed time, from the title screen on, so a slow
+// machine settles within a few frames instead of a minute into the match.
+function autoQuality(real) {
+  if (G.settings.quality !== 'auto' || !drawing || !ready || G.phase === 'paused' || document.hidden) { fpsAcc = fpsN = 0; fpsSkip = 2; return; }
+  if (fpsSkip > 0) { fpsSkip--; return; } // the frames after a change include shader compiles
+  fpsAcc += real; fpsN++;
+  if (fpsN < 4 || fpsAcc < 2.5) return;
+  const fps = fpsN / fpsAcc; fpsAcc = fpsN = 0;
+  if (fps >= 46) return;
+  if (fps < 20 && autoLevel !== 'low') autoLevel = 'low';
+  else if (dpr > 1) { dpr = Math.max(1, dpr - 0.25); renderer.setPixelRatio(dpr); resize(); fpsSkip = 2; return; }
+  else if (autoLevel !== 'low') autoLevel = autoLevel === 'high' ? 'medium' : 'low';
+  else { if (dpr > 0.5) { dpr = Math.max(0.5, dpr - 0.1); renderer.setPixelRatio(dpr); resize(); fpsSkip = 2; } return; }
+  applyQuality(); resize(); fpsSkip = 2;
 }
 
 // ------------------------------------------------------------------ boot
@@ -748,18 +779,17 @@ async function boot() {
   const tex = await loadAssets();
   G.tex = tex;
   G.mats = makeMats(tex);
-  addSway(G.mats.leaves, 0.045, -2.3);
-  addSway(G.mats.bush, 0.04, -1);
+  sky = makeSky(scene, renderer);
   G.world = buildWorld(scene, tex, G.mats);
   buildHeightField(512, G.world.inHouse);
   scene.add(buildTerrainMesh(tex));
   makeWater(scene);
   grassMesh = makeGrass(scene, quality === 'low' ? 'medium' : quality);
   if (grassMesh) grassMesh.visible = quality !== 'low';
-  initEnv(sun.position);
+  initEnv();
   initFx(scene);
   initStormVisual(scene);
-  busMesh = makeBusMesh(scene, G.mats);
+  busMesh = makeBusMesh(scene);
   initHud(renderMapImage(768, G.world));
   G.player = makePlayer();
   G.actors.push(G.player);
@@ -772,9 +802,9 @@ async function boot() {
   G.storm = newStorm();
   applyQuality();
   // warm up shaders so the first frame of the match doesn't hitch
-  renderer.compile(scene, camera);
+  updateWorld(G.world, camera.position, 0, true); makeIcons(renderer, scene.environment); renderer.compile(scene, camera); ready = true;
 
-  $('loadbar').style.width = '100%'; $('loading').classList.add('hidden'); showCareer();
+  $('loadbar').style.width = '100%'; $('loading').classList.add('hidden'); document.body.classList.add('ready'); showCareer();
   $('play').disabled = false;
   requestAnimationFrame(frame);
 }
@@ -790,8 +820,8 @@ $('play').onclick = startMatch;
 $('again').onclick = startMatch;
 $('resume').onclick = () => pause(false);
 $('quit').onclick = $('tomenu').onclick = () => {
-  G.phase = 'menu'; showHud(false); showGhost(null);
-  clearTimeout(endTimer); pauseAudio(true); showCareer(); $('menu-settings').append($('settings'));
+  G.phase = 'menu'; document.body.classList.remove('playing'); for (const b of bots) b.ch.root.visible = false; if (busMesh) busMesh.visible = false; showHud(false); showGhost(null);
+  clearTimeout(endTimer); showCareer(); $('menu-settings').append($('settings'));
   $('pause').classList.add('hidden'); $('end').classList.add('hidden'); $('menu').classList.remove('hidden');
 };
 $('fov').value = G.settings.fov; $('fovv').textContent = G.settings.fov + '°';
@@ -810,7 +840,7 @@ $('vol').oninput = (e) => { G.settings.volume = +e.target.value; saveSettings();
 // debug/test hook
 window.__osr = {
   G, startMatch, keys, mouse, cam, view,
-  setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
+  get quality() { return quality; }, setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
   // fast-forward the simulation (testing aid)
   tick(n = 1) { for (let i = 0; i < n; i++) { simNow += 33; tick(1 / 30, simNow); } },
   sim(seconds, step = 1 / 30) { const t0 = performance.now(); for (let t = 0; t < seconds && (G.phase === 'play' || G.phase === 'bus'); t += step) updateMatch(step); return performance.now() - t0; },

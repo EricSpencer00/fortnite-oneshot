@@ -20,14 +20,16 @@ function rampGeo() {
 }
 function initGeos() {
   const s = (g, k) => { const uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * k, uv.getY(i) * k); return g; };
+  const color = (g) => { g.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(1), 3)); return g; };
   geos = {
     wall: s(new THREE.BoxGeometry(CELL, CELL, 0.25).translate(0, CELL / 2, 0), 1.5),
     floor: s(new THREE.BoxGeometry(CELL, 0.25, CELL).translate(0, -0.105, 0), 1.5), // top 2cm proud: no z-fighting with floors it sits on
     ramp: rampGeo(),
   };
+  for (const k in geos) color(geos[k]);
   ghostMats = [
-    new THREE.MeshBasicMaterial({ color: 0x55c8ff, transparent: true, opacity: 0.35, depthWrite: false }),
-    new THREE.MeshBasicMaterial({ color: 0xff4444, transparent: true, opacity: 0.35, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.3, 1.4), transparent: true, opacity: 0.32, depthWrite: false }),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 0.3, 0.15), transparent: true, opacity: 0.32, depthWrite: false }),
   ];
   ghost = new THREE.Mesh(geos.wall, ghostMats[0]);
   ghost.visible = false;

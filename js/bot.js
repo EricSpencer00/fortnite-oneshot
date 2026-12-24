@@ -265,8 +265,7 @@ export class Bot extends Actor {
     // aim settles in over the first ~2 s of tracking a target
     const settle = 1 + 1.6 * Math.max(0, 1 - (G.time - this.seenT) / 2);
     const err = (w.spread * 0.6 + (1 - this.acc) * 0.06 + tSpeed * 0.004 + (t.isPlayer && t.mode !== 'ground' ? 0.03 : 0) + d * 0.00015) * settle;
-    const muzzle = tmpV.copy(eye).addScaledVector(this.forward(new THREE.Vector3()), 0.6);
-    muzzle.y -= 0.3;
+    const muzzle = this.muzzlePos(new THREE.Vector3());
     fireWeapon(this, tmpO, tmpM, muzzle, err);
     if (it.mag <= 0) this.startReload();
   }

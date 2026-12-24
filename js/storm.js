@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { STORM_PHASES, HALF } from './config.js';
 import { terrainHeight } from './terrain.js';
 import { G } from './state.js';
+import { kit, kitMat } from './assets.js';
 
 let wall = null;
 
@@ -21,7 +22,7 @@ export function initStormVisual(scene) {
         vec2 p = vec2(a*40.0, vW.y*0.08 - uTime*0.6);
         float c = n(p) * 0.6 + n(p*2.3 + uTime*0.2) * 0.4;
         float bolt = smoothstep(0.97, 1.0, n(vec2(a*90.0, uTime*3.0)));
-        vec3 col = mix(vec3(0.35,0.1,0.65), vec3(0.75,0.4,1.0), c) + bolt*vec3(0.8,0.7,1.0);
+        vec3 col = mix(vec3(0.10,0.06,0.22), vec3(0.62,0.34,0.86), c * c); float nearK = 1.0 - smoothstep(20.0, 110.0, length(vW.xz - uCam.xz)); col += bolt*vec3(2.6,2.0,3.0)*nearK;
         float dist = length(vW.xz - uCam.xz);
         float alpha = (0.38 + c*0.25) * mix(1.0, 0.12, smoothstep(40.0, 320.0, dist));
         gl_FragColor = vec4(col, alpha);
@@ -95,24 +96,14 @@ export function syncStormVisual(s, time) {
   wall.material.uniforms.uCam.value.copy(G.camera.position);
 }
 
-// ---------------------------------------------------------------- battle bus
-export function makeBusMesh(scene, mats) {
-  const g = new THREE.Group();
-  const body = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3, 9), new THREE.MeshLambertMaterial({ color: 0x2f7de1 }));
-  const stripe = new THREE.Mesh(new THREE.BoxGeometry(3.45, 0.5, 9.05), new THREE.MeshLambertMaterial({ color: 0xffd23f }));
-  stripe.position.y = -0.4;
-  const win = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.9, 7), mats.glass);
-  win.position.set(0, 0.6, 0.3);
-  const balloon = new THREE.Mesh(new THREE.SphereGeometry(5.5, 20, 14), new THREE.MeshLambertMaterial({ color: 0xff5d8f }));
-  balloon.scale.y = 1.15; balloon.position.y = 10;
-  const ropeGeo = new THREE.CylinderGeometry(0.05, 0.05, 6, 4);
-  for (const [x, z] of [[1.5, 3.5], [-1.5, 3.5], [1.5, -3.5], [-1.5, -3.5]]) {
-    const r = new THREE.Mesh(ropeGeo, mats.tire); r.position.set(x * 0.8, 4.5, z * 0.6); g.add(r);
+// ---------------------------------------------------------------- drop plane
+export function makeBusMesh(scene) {
+  const g = new THREE.Group(), body = new THREE.Mesh(kit('plane'), kitMat()); body.castShadow = true; g.add(body); g.userData.props = [];
+  for (const s of [-1, 1]) {
+    const p = new THREE.Mesh(kit('prop'), kitMat()); p.position.set(3.2 * s, 2.2, 3.5); g.add(p); g.userData.props.push(p);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(1.4, 28), new THREE.MeshBasicMaterial({ color: 0xd8c8a8, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false })); disc.position.set(3.2 * s, 2.2, 3.55); g.add(disc);
   }
-  g.add(body, stripe, win, balloon);
-  g.visible = false;
-  scene.add(g);
-  return g;
+  g.visible = false; scene.add(g); return g;
 }
 
 export function newBusPath() {

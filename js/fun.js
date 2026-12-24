@@ -1,7 +1,7 @@
 // The Fortnite-flavoured extras: loot llamas, supply drops, XP popups,
 // confetti and juicy little effects.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { kit, kitMat, kitMaterial } from './assets.js';
 import { G } from './state.js';
 import { terrainHeight } from './terrain.js';
 import { burst } from './fx.js';
@@ -23,47 +23,13 @@ export function xp(label, amount) {
 }
 
 // ---------------------------------------------------------------- llamas
-let llamaGeo = null, llamaMat = null;
-function llamaMesh() {
-  if (!llamaGeo) {
-    const purple = 0x9b4dff, light = 0xd7b6ff, pink = 0xff6fb5, c = new THREE.Color(), geos = [];
-    const box = (w, h, d, x, y, z, hex) => {
-      const g = new THREE.BoxGeometry(w, h, d).translate(x, y, z), n = g.attributes.position.count, col = new Float32Array(n * 3); c.set(hex);
-      for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
-      g.setAttribute('color', new THREE.BufferAttribute(col, 3)); geos.push(g);
-    };
-    box(1.0, 0.8, 1.6, 0, 1.2, 0, purple);          // body
-    box(1.02, 0.2, 1.62, 0, 1.25, 0, light);         // stripe
-    box(0.4, 1.0, 0.4, 0, 1.9, 0.65, purple);        // neck
-    box(0.5, 0.45, 0.7, 0, 2.5, 0.8, purple);        // head
-    box(0.36, 0.2, 0.3, 0, 2.38, 1.2, light);        // snout
-    box(0.12, 0.35, 0.12, 0.16, 2.9, 0.68, pink);    // ears
-    box(0.12, 0.35, 0.12, -0.16, 2.9, 0.68, pink);
-    for (const [x, z] of [[0.35, 0.6], [-0.35, 0.6], [0.35, -0.6], [-0.35, -0.6]]) box(0.22, 0.85, 0.22, x, 0.42, z, purple);
-    box(0.25, 0.25, 0.4, 0, 1.45, -0.95, pink);      // tail
-    llamaGeo = mergeGeometries(geos);
-    llamaMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: 0x9b4dff, emissiveIntensity: 0.18 });
-  }
-  const m = new THREE.Mesh(llamaGeo, llamaMat); m.castShadow = true;
-  return m;
-}
-
+function llamaMesh() { const m = new THREE.Mesh(kit('llama'), kitMat()); m.castShadow = m.receiveShadow = true; return m; }
+let chuteMat = null;
 function dropMesh() {
-  const g = new THREE.Group();
-  const crate = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 1.5), new THREE.MeshLambertMaterial({ map: G.tex.metal, color: 0x7fb8ff, emissive: 0x1a4a99, emissiveIntensity: 0.35 }));
-  crate.position.y = 0.6; crate.castShadow = true; g.add(crate);
-  const balloons = new THREE.Group();
-  const bm = [0x4fc3ff, 0xffffff, 0x4fc3ff].map((c) => new THREE.MeshLambertMaterial({ color: c }));
-  [[-0.7, 0], [0.7, 0], [0, 0.6]].forEach(([x, z], i) => {
-    const b = new THREE.Mesh(new THREE.SphereGeometry(0.9, 14, 10), bm[i]); b.scale.y = 1.2; b.position.set(x, 4.2 + i * 0.3, z); balloons.add(b);
-  });
-  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 3, 4), new THREE.MeshBasicMaterial({ color: 0xdddddd }));
-  rope.position.y = 2.6; balloons.add(rope);
-  g.add(balloons);
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 1.6, 60, 12, 1, true), new THREE.MeshBasicMaterial({ color: 0x55aaff, transparent: true, opacity: 0.25, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-  beam.position.y = 30; g.add(beam);
-  g.userData = { balloons, beam };
-  return g;
+  const g = new THREE.Group(), crate = new THREE.Mesh(kit('supply'), kitMat()); crate.castShadow = crate.receiveShadow = true; g.add(crate);
+  const balloons = new THREE.Group(), wing = new THREE.Mesh(kit('glider'), chuteMat || (chuteMat = kitMaterial(0xd8702c, { side: THREE.DoubleSide }))); wing.scale.setScalar(1.5); wing.position.y = 0.4; balloons.add(wing); g.add(balloons);
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 1.1, 70, 16, 1, true), new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uA: { value: 0.3 } }, vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }', fragmentShader: 'varying vec2 vUv; uniform float uA; void main(){ gl_FragColor = vec4(vec3(0.5, 1.5, 1.7) * uA * pow(1.0 - vUv.y, 1.6), 1.0); }' }));
+  beam.position.y = 35; g.add(beam); g.userData = { balloons, beam }; return g;
 }
 
 export function seedLlamas(n = 3) {
@@ -93,8 +59,7 @@ export function spawnSupplyDrop() {
 export function updateSpecials(dt, time) {
   for (const c of G.chests) {
     if (c.kind === 'llama' && !c.opened) {
-      c.mesh.position.y = c.y + 0.25 + Math.sin(time * 2 + c.x) * 0.2;
-      c.mesh.rotation.y += dt * 0.8;
+      c.mesh.rotation.z = Math.sin(time * 1.6 + c.x) * 0.025;
     } else if (c.kind === 'drop') {
       const ud = c.mesh.userData;
       if (c.locked) {
@@ -106,7 +71,7 @@ export function updateSpecials(dt, time) {
           if (G.player.pos.distanceTo(c.mesh.position) < 80) sfx.dropLand();
         }
       }
-      ud.beam.material.opacity = c.opened ? 0 : 0.18 + Math.sin(time * 3) * 0.06;
+      ud.beam.material.uniforms.uA.value = c.opened ? 0 : 0.34 + Math.sin(time * 3) * 0.08;
       if (!c.locked) ud.balloons.position.y = Math.min(40, ud.balloons.position.y + dt * (c.opened ? 8 : 0.6));
     }
   }

@@ -97,6 +97,8 @@ export const sfx = {
   // someone else's footsteps: louder than your own, panned, gone past 20 m
   stepNear: (k, pan) => noiseHit(0.07, 500 + Math.random() * 250, 0.32 * k * k, pan),
   chestHum: (k, pan) => { noiseHit(0.5, 1800, 0.05 * k, pan); tone(1046 + Math.random() * 40, 0.5, 'sine', 0.035 * k, 1.12); },
+  slide: () => { noiseHit(0.55, 900, 0.22); },
+  mantle: () => { noiseHit(0.12, 700, 0.2); setTimeout(() => noiseHit(0.1, 500, 0.18), 160); },
   splinter: () => noiseHit(0.18, 1800, 0.2),
   glider: () => { tone(500, 0.25, 'triangle', 0.1, 0.6); noiseHit(0.3, 1500, 0.12); },
   shieldBreak: () => { tone(1800, 0.25, 'triangle', 0.16, 0.4); noiseHit(0.2, 4000, 0.15); },

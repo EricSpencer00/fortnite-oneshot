@@ -32,6 +32,14 @@ async function open(query = '') {
   return { page, errors, offsite, boot: Date.now() - t };
 }
 
+// hold the current frame while capturing: a software renderer can't draw and be photographed at once
+async function shot(page, name) {
+  if (!shots) return;
+  await page.evaluate(() => window.__osr.setDrawing(false)); await page.waitForTimeout(500);
+  await page.screenshot({ path: `${shots}/${name}.png`, timeout: 60000 });
+  await page.evaluate(() => window.__osr.setDrawing(true));
+}
+
 const run = {
   async qa() {
     const { page, errors } = await open();
@@ -55,14 +63,16 @@ const run = {
   },
   async smoke() {
     const { page, errors, offsite, boot } = await open();
-    if (shots) await page.screenshot({ path: `${shots}/menu.png` });
+    // this browser renders in software, so Auto must notice and step down on the title screen
+    await page.waitForFunction(() => window.__osr.quality === 'low', null, { timeout: 60000 }).catch(() => fail('Auto graphics did not step down on a slow renderer'));
+    await shot(page, 'menu');
     await page.click('#play');
     await page.waitForFunction(() => window.__osr.G.phase === 'bus');
     await page.waitForTimeout(1500);
     await page.keyboard.press('Space');
     await page.waitForFunction(() => window.__osr.G.player.mode !== 'bus', null, { timeout: 20000 }).catch(() => fail('Space did not leave the bus'));
-    if (shots) await page.screenshot({ path: `${shots}/drop.png` });
     const drawn = await page.evaluate(() => window.__osr.G.renderer.info.render.calls);
+    await shot(page, 'drop');
     if (drawn < 10) fail(`only ${drawn} draw calls: scene is not rendering`);
     for (const e of errors) fail('page error: ' + e);
     for (const u of offsite) fail('off-site request: ' + u);
@@ -72,7 +82,8 @@ const run = {
 };
 for (const s of suites) {
   if (!run[s]) { fail(`unknown suite ${s}`); continue; }
-  console.log(s); const page = await run[s](); await page.close();
+  console.log(s);
+  try { const page = await run[s](); await page.close(); } catch (e) { fail(`${s} crashed: ${e.message}`); }
 }
 await browser.close(); server.close();
 console.log(failed ? `${failed} failure(s)` : 'all good');

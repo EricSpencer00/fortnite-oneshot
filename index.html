@@ -6,11 +6,10 @@
 <title>Oneshot Royale</title>
 <meta name="description" content="A free browser battle royale against 29 bots. Drop, loot, build, win.">
 <link rel="modulepreload" href="./vendor/three/three.module.min.js">
-<meta name="theme-color" content="#0b1530">
+<meta name="theme-color" content="#0f2a2e">
 <meta property="og:title" content="Oneshot Royale">
 <meta property="og:description" content="A free browser battle royale against 29 bots. Drop, loot, build, win.">
-<meta property="og:image" content="https://ericspencer.us/fortnite-oneshot/assets/title.webp">
-<link rel="icon" type="image/webp" href="assets/icon_pickaxe.webp">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%231d5a60'/%3E%3Ccircle cx='16' cy='17' r='9' fill='%23f2b64c'/%3E%3Cpath d='M0 21h32v11H0z' fill='%23d5532b'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="style.css">
 <script type="importmap">
 { "imports": {
@@ -59,9 +58,9 @@
 
   <div id="hotbar"></div>
   <div id="buildbar">
-    <div data-p="wall"><b>Q</b>Wall</div>
-    <div data-p="floor"><b>X</b>Floor</div>
-    <div data-p="ramp"><b>C</b>Ramp</div>
+    <div data-p="wall"><kbd>Q</kbd>Wall</div>
+    <div data-p="floor"><kbd>F</kbd>Floor</div>
+    <div data-p="ramp"><kbd>V</kbd>Ramp</div>
   </div>
 
   <div id="bottomright">
@@ -76,7 +75,7 @@
 
   <div id="dmgnums"></div>
   <div id="bigmap" class="hidden"><canvas width="720" height="720"></canvas></div>
-  <div id="bushint">PRESS <b>SPACE</b> TO JUMP</div>
+  <div id="bushint"><kbd>Space</kbd>Jump</div>
 </div>
 
 <!-- ======================= MENU ======================= -->
@@ -84,16 +83,16 @@
   <div class="menu-bg"></div>
   <div class="menu-inner">
     <h1 class="logo">ONESHOT<span>ROYALE</span></h1>
-    <p class="tag">30 drop in. One walks out.</p>
+    <p class="tag">Thirty land on the island. The storm lets one leave.</p>
     <p id="touchnote" class="hidden">Best on a computer — this game needs a keyboard and mouse.</p>
-    <button id="play" class="big">PLAY</button>
+    <button id="play" class="big">Play</button>
     <p id="career"></p>
     <div class="row">
       <label>Bots
         <select id="difficulty"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
       </label>
     </div>
-    <div id="menu-settings"><div id="settings">
+    <details id="opts"><summary>Settings</summary><div id="menu-settings"><div id="settings">
       <div class="row">
         <label>Graphics
           <select id="quality"><option value="auto" selected>Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
@@ -107,31 +106,31 @@
         <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.6"></label>
       </div>
       <div class="row">
-        <label><span>Field of view <output id="fovv">80°</output></span> <input id="fov" type="range" min="60" max="110" step="1" value="80"></label>
+        <label><span>Field of view <output id="fovv">92°</output></span> <input id="fov" type="range" min="70" max="120" step="1" value="92"></label>
         <label class="checks">
           <span><input type="checkbox" id="rawinput" checked> Raw mouse input</span>
           <span><input type="checkbox" id="invscroll"> Invert scroll</span>
         </label>
       </div>
-    </div></div>
+    </div></div></details>
     <details class="controls"><summary>Controls</summary>
       <div class="grid">
         <span>WASD</span>Move<span>Mouse</span>Aim<span>Left click</span>Fire / use<span>Right click</span>Aim down sights
-        <span>Space</span>Jump / deploy<span>Shift</span>Sprint<span>R</span>Reload<span>E</span>Pick up / open chest
-        <span>1</span>Pickaxe<span>2–6</span>Inventory slots<span>Wheel</span>Cycle slots<span>Q / X / C</span>Build wall / floor / ramp
+        <span>Space</span>Jump / climb<span>Shift</span>Sprint<span>R</span>Reload<span>E</span>Pick up / open chest
+        <span>1</span>Pickaxe<span>2–6</span>Inventory slots<span>Wheel</span>Cycle slots<span>C</span>Slide / crouch<span>Q / F / V</span>Build wall / floor / ramp
         <span>G</span>Change material<span>B</span>Emote (dance)<span>M</span>Map<span>Esc</span>Pause
       </div>
       <p class="mm"><b>Magic Mouse / trackpad:</b> swipe once on the mouse to change one slot (in build mode it changes piece). No right click? Hold <b>Ctrl</b> and click to aim, or turn on "Secondary click" in System Settings › Mouse. Set Aim to <i>Toggle</i> to aim with one click. Leave <i>Raw mouse input</i> on for consistent aim without macOS acceleration.</p>
     </details>
   </div>
-  <div id="loading" role="status">Loading island…</div>
+  <div id="loading" role="status">Loading the island</div>
   <div id="loadtrack"><i id="loadbar"></i></div>
 </div>
 
 <div id="pause" class="screen hidden">
   <div class="panel">
-    <h2>PAUSED</h2>
-    <button id="resume" class="big">RESUME</button>
+    <h2>Paused</h2>
+    <button id="resume" class="big">Resume</button>
     <div id="pause-settings"></div>
     <button id="quit">Quit to menu</button>
   </div>
@@ -140,10 +139,10 @@
 <div id="end" class="screen hidden">
   <div class="panel">
     <div id="end-place">#1</div>
-    <h2 id="end-title">VICTORY ROYALE</h2>
+    <h2 id="end-title">Last one standing</h2>
     <p id="end-sub"></p>
     <div id="end-stats"></div>
-    <button id="again" class="big">PLAY AGAIN</button>
+    <button id="again" class="big">Play again</button>
     <button id="tomenu">Main menu</button>
   </div>
 </div>
