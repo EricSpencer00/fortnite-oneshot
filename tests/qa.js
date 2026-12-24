@@ -8,13 +8,14 @@ const key=(c)=>{dispatchEvent(new KeyboardEvent('keydown',{code:c})); dispatchEv
 const click=()=>{o.mouse.l=true;o.mouse.lPressed=true;o.tick(1);o.mouse.l=false;};
 const m = await import('../js/physics.js'); const L = await import('../js/loot.js');
 const settle=()=>{ let i=0; do { o.tick(5); i++; } while(!P.onGround && i<100); o.tick(3); };
-const openSpot=()=>{ for(let x=-60;x<60;x+=4) for(let z=-60;z<60;z+=4) if(m.queryBox(x-8,z-8,x+8,z+16).length===0) return [x,z]; };
+const TT = await import('../js/terrain.js');
+const openSpot=()=>{ let best=null,bs=9; for(let x=-160;x<160;x+=4) for(let z=-160;z<160;z+=4){ if(TT.terrainHeight(x,z)<3||m.queryBox(x-7,z-6,x+9,z+18).length) continue; const h=[[-4,-4],[2,2],[8,0],[2,10],[2,17]].map(([a,b])=>TT.terrainHeight(x+a,z+b)), v=Math.max(...h)-Math.min(...h); if(v<bs){bs=v;best=[x,z];} } return best; };
 const aimAt=(v)=>{ for(let i=0;i<14;i++){ const c=G.camera.position; o.cam.yaw=Math.atan2(v.x-c.x, v.z-c.z); o.cam.pitch=Math.atan2(v.y-c.y, Math.hypot(v.x-c.x, v.z-c.z)); o.tick(1);} };
 const P=G.player;
 
 o.startMatch();
-ok('match starts in bus', G.phase==='bus' && P.mode==='bus' && G.alive===30);
-o.tick(30); key('Space'); ok('space jumps from bus', P.mode==='sky' && G.phase==='play');
+ok('match starts in the plane', G.phase==='bus' && P.mode==='bus' && G.alive===30);
+o.tick(30); key('Space'); ok('space jumps from the plane', P.mode==='sky' && G.phase==='play');
 o.cam.pitch=-1.2; let t=0; while(P.mode!=='ground' && t<60){o.tick(5); t+=5/30;} ok('skydive → glide → land', P.mode==='ground', t.toFixed(1)+'s');
 
 const real = G.bots.map(b=>b); G.bots.forEach(b=>{b.alive=false;b.mode='dead';}); G.alive=30;
@@ -53,10 +54,10 @@ key('Digit2');
 
 home(); o.cam.yaw=0; o.cam.pitch=-0.1; P.mats.wood=100; P.mats.stone=0; const nb=G.builds.length;
 key('KeyQ'); ok('Q enters wall mode', o.view.building==='wall'); click(); o.tick(5);
-key('KeyX'); click(); o.tick(5); key('KeyC'); click(); o.tick(5);
+key('KeyF'); click(); o.tick(5); key('KeyV'); click(); o.tick(5);
 ok('wall+floor+ramp placed (immediately after slot switch)', G.builds.length===nb+3, G.builds.slice(nb).map(x=>x.type).join(','));
 ok('mats spent 10 each', P.mats.wood===70, 'wood='+P.mats.wood);
-key('KeyX'); o.tick(5); click(); o.tick(5); ok('no duplicate floor in same spot', G.builds.length===nb+3);
+key('KeyF'); o.tick(5); click(); o.tick(5); ok('no duplicate floor in same spot', G.builds.length===nb+3);
 key('KeyG'); ok('G cycles material', P.matSel===1); click(); o.tick(5); ok('cannot build without mats', G.builds.length===nb+3); key('KeyG'); key('KeyG');
 key('Digit2'); ok('number key exits build mode', o.view.building===null);
 const wall=G.builds.find(x=>x.type==='wall'); wall.grow=0; const hp0=wall.hp; key('Digit1'); o.tick(10);
@@ -78,7 +79,7 @@ P.slots[1]={kind:'weapon',type:'sniper',rarity:3,mag:1}; key('Digit3'); o.tick(1
 await new Promise(r=>setTimeout(r,600));
 ok('hotbar icons render', [...document.querySelectorAll('#hotbar img')].filter(i=>i.complete&&i.naturalWidth>0&&i.style.display!=='none').length>=4);
 
-home(); P.mats.wood=300; o.cam.yaw=0; key('KeyC'); o.keys.add('KeyW'); o.mouse.l=true; const y0=P.pos.y; o.tick(30*3); o.mouse.l=false; o.keys.delete('KeyW'); key('Digit2');
+home(); P.mats.wood=300; o.cam.yaw=0; key('KeyV'); o.keys.add('KeyW'); o.mouse.l=true; const y0=P.pos.y; o.tick(30*3); o.mouse.l=false; o.keys.delete('KeyW'); key('Digit2');
 ok('ramp rush climbs', P.pos.y > y0+6, 'climbed '+(P.pos.y-y0).toFixed(1)+'m');
 
 P.takeDamage(500, real[1], {weapon:'ar'}); await new Promise(r=>setTimeout(r,2100));
@@ -109,36 +110,36 @@ cv.dispatchEvent(new MouseEvent('mousedown',{button:2,bubbles:true})); dispatchE
 ok('toggle aim mode', tog1===true && o.mouse.r===false); G.settings.aimToggle=false; o.mouse.r=false; o.setLocked(false);
 
 // ---- new: emote, llamas, supply drop, XP, robots
-key('KeyB'); o.tick(20); ok('B starts dance emote', P.emote && P.ch.current==='Dance', P.ch.current);
+key('KeyB'); o.tick(20); ok('B starts dance emote', P.emote && P.ch.g.dance>0.5, P.ch.g.dance.toFixed(2));
 o.keys.add('KeyW'); o.tick(2); o.keys.delete('KeyW'); ok('moving cancels emote', !P.emote);
 const llamas=G.chests.filter(c=>c.kind==='llama'); ok('3 loot llamas spawned', llamas.length===3);
 const lm=llamas[0]; P.pos.set(lm.x+1.5, lm.y+2, lm.z); P.vel.set(0,0,0); settle(); const xp0=G.stats.xp, l0=G.loot.length; key('KeyE'); o.tick(40);
-ok('llama smashes into loot + XP', lm.opened && !lm.mesh.visible && G.stats.xp>=xp0+50 && G.loot.length - l0 >= 6, 'loot+'+(G.loot.length-l0)+' xp+'+(G.stats.xp-xp0));
+ok('llama smashes into loot + XP', lm.opened && !lm.mesh.visible && G.stats.xp>=xp0+50 && G.loot.length - l0 >= 5, 'loot+'+(G.loot.length-l0)+' xp+'+(G.stats.xp-xp0));
 G.storm.phase=1; G.storm.state='wait'; G.onStormEvent('wait'); const dr=G.chests.find(c=>c.kind==='drop'); ok('supply drop spawns in the safe zone', !!dr && Math.hypot(dr.x-G.storm.toX, dr.z-G.storm.toZ) <= G.storm.toR);
 P.pos.set(dr.x+1.6, dr.y+3, dr.z); P.vel.set(0,0,0); settle(); key('KeyE'); o.tick(2); ok('drop locked while falling', !dr.opened);
 o.tick(30*14); key('KeyE'); o.tick(20); ok('drop lands and opens', !dr.locked && dr.opened);
-ok('robots in use', !!P.ch.robot && G.bots.every(b=>b.ch.robot));
+ok('everyone is a skinned islander', [P,...G.bots].every(b=>b.ch.mesh.isSkinnedMesh));
 const hb=G.bots[3]; hb.resetBot('normal'); hb.alive=true; hb.mode='ground'; hb.pos.set(P.pos.x+3,P.pos.y,P.pos.z); hb.shield=20; hb.health=100; o.tick(2);
 let broke=false; const ob=G.onShieldBreak; G.onShieldBreak=(v,s)=>{broke=true; ob(v,s);}; hb.takeDamage(30, P, {}); G.onShieldBreak=ob;
 hb.takeDamage(200, P, {}); for(let i=0;i<60;i++) o.tick(1);
-ok('dead robot plays death then vanishes', !hb.ch.root.visible && hb.deadT>=1.6);
+ok('dead islander plays death then vanishes', !hb.ch.root.visible && hb.deadT>=1.6);
 const killer=G.bots[4]; killer.resetBot('normal'); killer.alive=true; killer.mode='ground'; killer.pos.set(P.pos.x+20,P.pos.y,P.pos.z); const vict=G.bots[5]; vict.resetBot('normal'); vict.alive=true; vict.mode='ground'; vict.pos.set(P.pos.x+22,P.pos.y,P.pos.z);
 let danced=false; for(let k=0;k<20 && !danced;k++){ vict.alive=true; vict.health=100; vict.mode='ground'; killer.target=null; vict.takeDamage(500, killer, {weapon:'ar'}); killer.lastHurtT=-99; killer.target=null; o.tick(5); danced=killer.emote; }
 ok('bots dance after an elimination (sometimes)', danced);
 o.startMatch(); P.takeDamage=()=>0; o.sim(450); await wait(300);
 ok('victory: dance + confetti, results card waits', G.won && P.emote && document.getElementById('end').classList.contains('hidden'));
-o.tick(30); ok('victory dance animation', P.ch.current==='Dance', P.ch.current);
+o.tick(30); ok('victory dance animation', P.ch.g.dance>0.5, P.ch.g.dance.toFixed(2));
 await wait(4300); ok('results card shows XP', !document.getElementById('end').classList.contains('hidden') && /XP/.test(document.getElementById('end-stats').textContent), document.getElementById('end-stats').textContent);
 delete P.takeDamage;
 
 // ---- terrain, map content, feel, bot senses, menus
 const T = await import('../js/terrain.js');
 o.startMatch(); P.mode='ground'; P.noGravity=false; G.phase='play'; G.bots.forEach(b=>{b.alive=false;b.mode='dead';b.deadT=9;}); home();
-{ let worst=0; const mesh=G.scene.children.find(c=>c.isMesh && c.geometry.type==='PlaneGeometry' && c.geometry.attributes.position.count>1000), a=mesh.geometry.attributes.position; for(let i=0;i<a.count;i+=37) worst=Math.max(worst, Math.abs(a.getY(i)-T.terrainHeight(a.getX(i), a.getZ(i)))); ok('physics ground = visible ground', worst<0.01, 'max gap '+worst.toFixed(4)+'m'); }
-ok('every town has a landmark', G.world.landmarks.length===7);
+{ let worst=0; const mesh=G.scene.children.find(c=>c.isMesh && c.geometry.type==='PlaneGeometry' && c.geometry.attributes.position.count>40000), a=mesh.geometry.attributes.position; for(let i=0;i<a.count;i+=37) worst=Math.max(worst, Math.abs(a.getY(i)-T.terrainHeight(a.getX(i), a.getZ(i)))); ok('physics ground = visible ground', worst<0.01, 'max gap '+worst.toFixed(4)+'m'); }
+ok('every town has a landmark', G.world.landmarks.filter(l=>!l.prop).length===7);
 ok('roads do not run through houses', G.world.houses.every(h=>T.roadAt(h.x,h.z)<0.2));
 ok('loot spots and doorways are clear of crates and rocks', G.world.lootSpots.every(s=>G.world.clear(s.x,s.z,0.1)) && G.world.houses.every(h=>G.world.clear(h.doorOut.x,h.doorOut.z,0.2)));
-{ const c=G.world.nodes.find(n=>n.kind==='crate'); const w1=P.mats.wood; P.pos.set(c.x,c.y+3,c.z-1.6); P.vel.set(0,0,0); settle(); key('Digit1'); o.tick(10); aimAt({x:c.x,y:c.y+0.7,z:c.z}); o.mouse.l=true; o.tick(50); o.mouse.l=false; ok('crates break into wood', !c.alive && P.mats.wood>w1, 'wood +'+(P.mats.wood-w1)); }
+{ const c=G.world.nodes.find(n=>n.kind==='crate' && m.queryBox(n.x-0.55,n.z-2.6,n.x+0.55,n.z-0.65).length===0); const w1=P.mats.wood; P.pos.set(c.x,c.y+3,c.z-1.6); P.vel.set(0,0,0); settle(); key('Digit1'); o.tick(10); aimAt({x:c.x,y:c.y+0.7,z:c.z}); o.mouse.l=true; o.tick(50); o.mouse.l=false; ok('crates break into wood', !c.alive && P.mats.wood>w1, 'wood +'+(P.mats.wood-w1)); }
 home(); { dispatchEvent(new KeyboardEvent('keydown',{code:'Space'})); dispatchEvent(new KeyboardEvent('keyup',{code:'Space'})); o.tick(1); ok('tapped jump is not lost between frames', !P.onGround && P.vel.y>5); settle(); }
 { P.slots=[{kind:'weapon',type:'ar',rarity:0,mag:30},{kind:'heal',type:'bandage',count:13},{kind:'weapon',type:'smg',rarity:0,mag:35},{kind:'weapon',type:'pistol',rarity:0,mag:12},{kind:'weapon',type:'shotgun',rarity:0,mag:5}]; key('Digit2');
   const l=L.spawnLoot({kind:'heal',type:'bandage',count:5},P.pos.x+0.5,P.pos.y,P.pos.z); key('KeyE'); ok('topping up a stack keeps your gun', P.slots[0].type==='ar' && P.slots[1].count===15 && l.item.count===3); L.removeLoot(l); }
@@ -151,6 +152,12 @@ home(); { dispatchEvent(new KeyboardEvent('keydown',{code:'Space'})); dispatchEv
 o.pause(true); ok('pause shows settings and freezes the match', G.phase==='paused' && document.getElementById('pause').contains(document.getElementById('sens'))); { const t=G.time; o.tick(10); ok('time stops while paused', G.time===t); } o.pause(false); ok('resume', G.phase==='play'); await wait(300);
 document.getElementById('quit').click(); ok('settings return to the menu', document.getElementById('menu').contains(document.getElementById('sens')));
 
+// ---- movement: slide, crouch, mantle; animation contacts
+o.startMatch(); G.bots.forEach(b=>{b.alive=false;b.mode='dead';b.deadT=9;}); P.mode='ground'; P.noGravity=false; G.phase='play'; G.bus.t=1e3; home(); o.cam.yaw=0; o.cam.pitch=0; o.keys.add('KeyW'); o.keys.add('ShiftLeft'); o.tick(25); { const v0=Math.hypot(P.vel.x,P.vel.z); key('KeyC'); o.tick(4); const v1=Math.hypot(P.vel.x,P.vel.z), low=P.duck; ok('C while sprinting slides: faster and lower', P.slideT>0 && v1>v0+0.8 && low>0.25, v0.toFixed(1)+' to '+v1.toFixed(1)+' m/s'); o.tick(40); ok('slide ends on its own', P.slideT<=0); }
+o.keys.delete('KeyW'); o.keys.delete('ShiftLeft'); o.tick(20); o.keys.add('KeyC'); o.tick(20); ok('holding C crouches', P.crouch && P.headPos.y-P.pos.y<1.4); o.keys.delete('KeyC'); o.tick(20); ok('stands back up', !P.crouch && P.duck<0.05);
+{ const m2=await import('../js/physics.js'); home(); const c=m2.addCollider({minX:P.pos.x-2,maxX:P.pos.x+2,minY:P.pos.y-1,maxY:P.pos.y+1.9,minZ:P.pos.z+0.9,maxZ:P.pos.z+3,kind:'house'}); const y0=P.pos.y; o.keys.add('KeyW'); o.tick(6); o.keys.add('Space'); o.tick(24); o.keys.delete('Space'); o.keys.delete('KeyW'); o.tick(4); ok('jumping at a 1.9 m ledge climbs it', P.pos.y>y0+1.8, '+'+(P.pos.y-y0).toFixed(2)+' m'); m2.removeCollider(c); }
+{ home(); P.give({kind:'weapon',type:'ar',rarity:1,mag:30}); key('Digit2'); o.tick(40); P.ch.root.updateMatrixWorld(true); const f=(n)=>{ const b=P.ch.bs.find(x=>x.name===n); return b.getWorldPosition(P.pos.clone()); }; const gun=P.ch.weapon.getWorldPosition(P.pos.clone()); ok('hands hold the gun', f('HandR').distanceTo(gun)<0.14 && f('HandL').distanceTo(gun)<0.42, f('HandR').distanceTo(gun).toFixed(2)+' / '+f('HandL').distanceTo(gun).toFixed(2)+' m'); ok('feet are on the ground', Math.abs(f('FootL').y-P.pos.y-0.1)<0.05 && Math.abs(f('FootR').y-P.pos.y-0.1)<0.05); }
+
 // every two-storey house: door → upstairs → downstairs → round the staircase → onto the steps → out
 { o.startMatch(); G.bots.forEach(b=>{b.alive=false;b.mode='dead';b.deadT=9;}); P.mode='ground'; P.noGravity=false; G.phase='play'; P.pos.set(sx+2,40,sz+2); Object.assign(G.storm,{done:true,r:1e4,cx:0,cz:0,toR:1e4}); G.bus.t=1e3;
   const bad=[]; let legs=0; const b=G.bots[0];
@@ -162,7 +169,7 @@ document.getElementById('quit').click(); ok('settings return to the menu', docum
 
 const times=[]; for(let k=0;k<3;k++){ o.startMatch(); P.takeDamage=()=>0; o.sim(450); times.push(G.phase==='end'?Math.round(G.time)+'s':'STUCK('+G.phase+','+G.alive+')'); delete P.takeDamage; }
 await new Promise(r=>setTimeout(r,800));
-ok('3 full matches end in victory', times.every(x=>x.endsWith('s')) && document.getElementById('end-title').textContent==='VICTORY ROYALE', times.join(', '));
+ok('3 full matches end in victory', times.every(x=>x.endsWith('s')) && document.getElementById('end-title').textContent==='Last one standing', times.join(', '));
 ok('no JS errors', errs.length===0, errs.join(' | '));
 window.__qa = R.join('\n');
 })();

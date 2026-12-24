@@ -6,17 +6,17 @@ import { G } from './state.js';
 import { terrainHeight } from './terrain.js';
 import { groundHeight, queryBox } from './physics.js';
 import { burst } from './fx.js';
+import { kit, kitMat, kitMaterial } from './assets.js';
 
 let ringGeo, ringMats, beamGeo, ammoGeo, matGeo, ammoMats, matMats;
 
 function init() {
   ringGeo = new THREE.RingGeometry(0.35, 0.6, 24); ringGeo.rotateX(-Math.PI / 2);
   beamGeo = new THREE.CylinderGeometry(0.06, 0.18, 2.2, 6, 1, true); beamGeo.translate(0, 1.1, 0);
-  ringMats = RARITY_HEX.map((c) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-  ammoGeo = new THREE.BoxGeometry(0.35, 0.22, 0.25);
-  matGeo = new THREE.BoxGeometry(0.5, 0.18, 0.3);
-  ammoMats = Object.fromEntries(Object.entries(AMMO_COL).map(([k, c]) => [k, new THREE.MeshLambertMaterial({ color: c })]));
-  matMats = Object.fromEntries(MATS.map((k, i) => [k, new THREE.MeshLambertMaterial({ color: MAT_COL[i] })]));
+  ringMats = RARITY_HEX.map((c) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+  ammoGeo = kit('ammobox'); matGeo = kit('matpile');
+  ammoMats = Object.fromEntries(Object.entries(AMMO_COL).map(([k, c]) => [k, kitMaterial(c)]));
+  matMats = Object.fromEntries(MATS.map((k, i) => [k, kitMaterial(MAT_COL[i])]));
 }
 
 export function rollRarity(luck = 0) {
@@ -43,7 +43,7 @@ export function spawnLoot(item, x, y, z, toss = false) {
   let model;
   if (item.kind === 'weapon' || item.kind === 'heal') {
     model = makeWeaponModel(item.type, item.rarity || 0);
-    model.scale.setScalar(item.kind === 'heal' ? 1.6 : 1.3);
+    model.scale.setScalar(item.kind === 'heal' ? 1.5 : 1.25);
     model.position.y = 0.55;
     model.traverse((o) => { o.castShadow = false; }); // dozens per town; a shadow each doubled their cost
     g.add(model);
@@ -132,30 +132,18 @@ export function seedFloorLoot() {
 }
 
 // ---------------------------------------------------------------- chests
-let chestGeoBase, chestGeoLid, chestMats;
+let chestGeoBase, chestGeoLid, glowMat, seamGeo;
 export function seedChests() {
-  if (!chestGeoBase) {
-    chestGeoBase = new THREE.BoxGeometry(1.2, 0.6, 0.75); chestGeoBase.translate(0, 0.3, 0);
-    chestGeoLid = new THREE.BoxGeometry(1.2, 0.28, 0.75); chestGeoLid.translate(0, 0.14, 0.375);
-    const tm = new THREE.MeshLambertMaterial({ map: G.tex.chest, emissive: 0x553300, emissiveIntensity: 0.4 });
-    const side = new THREE.MeshLambertMaterial({ map: G.tex.wood, color: 0xcfa060, emissive: 0x553300, emissiveIntensity: 0.4 });
-    // two material groups (five plain sides, then the front) instead of BoxGeometry's six
-    for (const g of [chestGeoBase, chestGeoLid]) {
-      const ix = [...g.index.array];
-      g.setIndex([...ix.slice(0, 24), ...ix.slice(30, 36), ...ix.slice(24, 30)]);
-      g.clearGroups(); g.addGroup(0, 30, 0); g.addGroup(30, 6, 1);
-    }
-    chestMats = [side, tm];
-  }
+  if (!chestGeoBase) { chestGeoBase = kit('chest'); chestGeoLid = kit('chestlid'); glowMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.9, 0.6) }); seamGeo = new THREE.BoxGeometry(1.04, 0.025, 0.62); }
   for (const c of G.chests) G.scene.remove(c.mesh);
   G.chests.length = 0;
   for (const s of G.world.chests) {
     const g = new THREE.Group();
-    const base = new THREE.Mesh(chestGeoBase, chestMats);
-    const lidPivot = new THREE.Group(); lidPivot.position.set(0, 0.6, -0.375);
-    const lid = new THREE.Mesh(chestGeoLid, chestMats);
+    const base = new THREE.Mesh(chestGeoBase, kitMat());
+    const lidPivot = new THREE.Group(); lidPivot.position.set(0, 0.52, -0.34);
+    const lid = new THREE.Mesh(chestGeoLid, kitMat()), seam = new THREE.Mesh(seamGeo, glowMat); seam.position.y = 0.53; lid.castShadow = true;
     lidPivot.add(lid);
-    g.add(base, lidPivot);
+    g.add(base, lidPivot, seam);
     g.position.set(s.x, s.y, s.z); g.rotation.y = s.rot;
     base.castShadow = true;
     G.scene.add(g);
@@ -203,8 +191,7 @@ export function updateChests(dt, time) {
     if (c.lid) c.mesh.visible = (c.x - p.x) ** 2 + (c.z - p.z) ** 2 < 110 * 110;
     if (c.lid && c.opened && c.openT < 1) { c.openT = Math.min(1, c.openT + dt * 3); c.lid.rotation.x = -c.openT * 1.9; }
   }
-  // pulse glow
-  if (chestMats) chestMats[1].emissiveIntensity = chestMats[0].emissiveIntensity = 0.35 + Math.sin(time * 4) * 0.2;
+  if (glowMat) glowMat.color.setRGB(3.2, 1.9, 0.6).multiplyScalar(0.75 + Math.sin(time * 3.4) * 0.25);
 }
 
 export function nearestChest(pos, maxD) {

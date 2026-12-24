@@ -345,6 +345,6 @@ export function raySphere(ox, oy, oz, dx, dy, dz, cx, cy, cz, r) {
 
 // ray vs vertical capsule-ish box
 export function rayActorBody(ox, oy, oz, dx, dy, dz, a, maxT) {
-  const c = { minX: a.pos.x - 0.42, maxX: a.pos.x + 0.42, minY: a.pos.y, maxY: a.pos.y + 1.45, minZ: a.pos.z - 0.42, maxZ: a.pos.z + 0.42 };
+  const c = { minX: a.pos.x - 0.42, maxX: a.pos.x + 0.42, minY: a.pos.y, maxY: a.pos.y + 1.45 - (a.duck || 0), minZ: a.pos.z - 0.42, maxZ: a.pos.z + 0.42 };
   return rayBox(ox, oy, oz, 1 / (dx || 1e-9), 1 / (dy || 1e-9), 1 / (dz || 1e-9), c, maxT);
 }

@@ -1,7 +1,7 @@
 // Shared actor model used by both the player and bots.
 import * as THREE from 'three';
 import { WEAPONS, HEALS, PLAYER, MAT_MAX, RARITY_MULT, AMMO_GIVE } from './config.js';
-import { makeCharacter, setHeld, animateCharacter } from './character.js';
+import { makeCharacter, setHeld, animateCharacter, muzzleLen } from './character.js';
 import { G } from './state.js';
 
 const PICKAXE = { kind: 'weapon', type: 'pickaxe', rarity: 0, mag: 0 };
@@ -32,12 +32,18 @@ export class Actor {
     this.place = 0; this.killedWith = null; this.stepAcc = 0;
     this.ch.root.visible = false;
     this.noGravity = false;
+    this.crouch = false; this.slideT = 0; this.duck = 0; this.mantle = null; // duck = how far the head has dropped (m)
   }
   get item() { return this.active < 0 ? PICKAXE : (this.slots[this.active] || PICKAXE); }
   get weapon() { const it = this.item; return it.kind === 'weapon' ? WEAPONS[it.type] : null; }
-  get eye() { return this._eye || (this._eye = new THREE.Vector3()), this._eye.set(this.pos.x, this.pos.y + 1.55, this.pos.z); }
-  get chest() { return this._chest || (this._chest = new THREE.Vector3()), this._chest.set(this.pos.x, this.pos.y + 1.15, this.pos.z); }
-  get headPos() { return this._head || (this._head = new THREE.Vector3()), this._head.set(this.pos.x, this.pos.y + 1.72, this.pos.z); }
+  get eye() { return this._eye || (this._eye = new THREE.Vector3()), this._eye.set(this.pos.x, this.pos.y + 1.55 - this.duck, this.pos.z); }
+  get chest() { return this._chest || (this._chest = new THREE.Vector3()), this._chest.set(this.pos.x, this.pos.y + 1.15 - this.duck * 0.75, this.pos.z); }
+  get headPos() { return this._head || (this._head = new THREE.Vector3()), this._head.set(this.pos.x, this.pos.y + 1.7 - this.duck, this.pos.z); }
+  // where bullets leave the gun as it is actually being held
+  muzzlePos(out = new THREE.Vector3()) {
+    const w = this.ch.weapon, it = this.item; if (!w) return out.copy(this.eye);
+    return out.set(0, 0.04, muzzleLen(it.type)).applyQuaternion(w.quaternion).add(w.position).applyAxisAngle(THREE.Object3D.DEFAULT_UP, this.yaw).add(this.pos);
+  }
   forward(out = new THREE.Vector3()) { return out.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
 
   hasGun() { return this.slots.some((s) => s && s.kind === 'weapon'); }
@@ -148,6 +154,7 @@ export class Actor {
 
   // per-frame timers shared by everyone
   tickTimers(dt) {
+    const low = this.slideT > 0 ? 0.75 : this.crouch ? 0.45 : 0; this.duck += (low - this.duck) * Math.min(1, dt * 14);
     this.fireCd -= dt;
     this.equipT -= dt;
     this.kick = Math.max(0, this.kick - dt * 6);
@@ -179,7 +186,7 @@ export class Actor {
     this.airT = this.onGround ? 0 : (this.airT || 0) + dt;
     const w = this.weapon;
     const lower = this.reloadT > 0 && w ? Math.sin(Math.PI * Math.min(1, 1 - this.reloadT / w.reload)) : this.equipT > 0 ? Math.min(1, this.equipT * 4) : 0;
-    animateCharacter(this.ch, dt, { lower, airT: this.airT, vy: this.vel.y, moveYaw: Math.atan2(this.vel.x, this.vel.z), speed: this.alive ? sp : 0, onGround: this.onGround || !this.alive, pitch: this.pitch, yaw: this.yaw, mode: this.alive ? this.mode : 'ground', holding, kick: this.kick, swing: this.swing, emote: this.emote, dead: !this.alive });
+    animateCharacter(this.ch, dt, { lower, airT: this.airT, vy: this.vel.y, moveYaw: Math.atan2(this.vel.x, this.vel.z), speed: this.alive ? sp : 0, onGround: this.onGround || !this.alive, pitch: this.pitch, yaw: this.yaw, mode: this.alive ? this.mode : 'ground', holding, crouch: this.crouch || this.mantle, slide: this.slideT > 0, reload: this.reloadT > 0 && w ? 1 - this.reloadT / w.reload : 0, kick: this.kick, swing: this.swing, emote: this.emote, dead: !this.alive });
   }
 }
 

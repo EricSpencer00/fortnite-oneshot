@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { WEAPONS, RARITY_MULT, MATS } from './config.js';
 import { rayWorld, raySphere, rayActorBody } from './physics.js';
 import { G } from './state.js';
-import { addTracer, burst, muzzleFlash } from './fx.js';
+import { addTracer, burst, muzzleFlash, decal } from './fx.js';
 import { playShot, sfx } from './audio.js';
 import { damageBuild } from './build.js';
 import { destroyNode } from './world.js';
@@ -29,6 +29,14 @@ export function castShot(ox, oy, oz, dx, dy, dz, range, shooter) {
     if (tb >= 0 && tb < best) { best = tb; hit = { t: tb, type: 'actor', actor: a, head: false }; }
   }
   return hit;
+}
+
+// surface normal of the box or slope that was hit, for bullet holes
+const nrm = new THREE.Vector3();
+function hitNormal(c, p) {
+  if (c.ramp) return null;
+  const d = [[p.x - c.minX, -1, 0, 0], [c.maxX - p.x, 1, 0, 0], [p.y - c.minY, 0, -1, 0], [c.maxY - p.y, 0, 1, 0], [p.z - c.minZ, 0, 0, -1], [c.maxZ - p.z, 0, 0, 1]].sort((a, b) => a[0] - b[0])[0];
+  return nrm.set(d[1], d[2], d[3]);
 }
 
 function spreadDir(base, amount, out) {
@@ -96,7 +104,7 @@ export function fireWeapon(shooter, origin, dir, muzzle, spread, verifyFrom = nu
         if (h2.type !== 'none') { hit = h2; tmpEnd.copy(verifyFrom).addScaledVector(tmpA, h2.t); }
       }
     }
-    if (p < 3 || Math.random() < 0.3) addTracer(muzzle, tmpEnd, shooter.isPlayer ? 0xfff0a0 : 0xffb070, 0.06);
+    if (p < 3 || Math.random() < 0.3) addTracer(muzzle, tmpEnd, shooter.isPlayer ? 0xffd890 : 0xff9a50, 0.09);
     if (hit.type === 'actor') {
       let dmg = w.damage * mult;
       const dist = hit.t;
@@ -105,6 +113,7 @@ export function fireWeapon(shooter, origin, dir, muzzle, spread, verifyFrom = nu
       if (hit.head) { dmg *= w.head; headHit = true; }
       if (!shooter.isPlayer && !hit.actor.isPlayer) dmg *= 0.3; // keep the bot-vs-bot pace sane
       const wasShield = hit.actor.shield > 0;
+      if (hit.actor.ch.g) hit.actor.ch.g.flash = 1;
       const dealt = hit.actor.takeDamage(Math.round(dmg), shooter, { weapon: it.type, head: hit.head });
       total += dealt; anyHit = true;
       if (!hit.actor.alive) killed = true;
@@ -119,7 +128,8 @@ export function fireWeapon(shooter, origin, dir, muzzle, spread, verifyFrom = nu
         const n = hit.collider.ref; n.hp -= w.damage * mult * 0.7;
         if (n.hp <= 0) { destroyNode(G.world, n); burst(tmpEnd, 0xb08050, 14, 6, 0.6); }
       }
-      if (p < 4) burst(tmpEnd, 0xcfc2a0, 3, 2.5, 0.3, 1);
+      if (hit.collider.kind === 'house' && p < 6) { const nn = hitNormal(hit.collider, tmpEnd); if (nn) decal(tmpEnd, nn); }
+      if (p < 4) burst(tmpEnd, 0xe8dcc2, 5, 2.6, 0.45, 1);
     } else if (hit.type === 'terrain') {
       if (p < 4) burst(tmpEnd, 0x8c7a5a, 3, 2, 0.3, 1);
     }

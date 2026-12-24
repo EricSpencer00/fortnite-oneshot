@@ -1,7 +1,8 @@
 // DOM HUD. Writes are diffed so we don't thrash layout every frame.
 import * as THREE from 'three';
-import { WEAPONS, HEALS, RARITY_COLORS, RARITY_NAMES, WORLD_SIZE, MATS, POIS, asset } from './config.js';
+import { WEAPONS, HEALS, RARITY_COLORS, RARITY_NAMES, WORLD_SIZE, MATS, POIS } from './config.js';
 import { G } from './state.js';
+import { makeWeaponModel } from './character.js';
 
 const $ = (id) => document.getElementById(id);
 const cache = new Map();
@@ -39,8 +40,22 @@ export function initHud(mapCanvas) {
   for (let i = 0; i < 30; i++) { const d = document.createElement('div'); d.style.display = 'none'; els.dmgnums.appendChild(d); dmgPool.push(d); }
 }
 
-const ICON = { ar: 'icon_ar', shotgun: 'icon_shotgun', smg: 'icon_smg', sniper: 'icon_sniper', pistol: 'icon_pistol', pickaxe: 'icon_pickaxe', bandage: 'icon_bandage', medkit: 'icon_medkit', shield: 'icon_shield' };
-export const iconUrl = (t) => asset(`${ICON[t] || 'icon_ammo'}.webp`);
+// Item icons are rendered from the game's own models at boot.
+const icons = {};
+export const iconUrl = (t) => icons[t] || '';
+export function makeIcons(renderer, env) {
+  const W = 256, H = 160, rt = new THREE.WebGLRenderTarget(W, H, { samples: 4, colorSpace: THREE.SRGBColorSpace }), sc = new THREE.Scene(); sc.environment = env; sc.environmentIntensity = 1.3; const l = new THREE.DirectionalLight(0xffe2b8, 5); l.position.set(-1, 2, 2); sc.add(l);
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 10), buf = new Uint8Array(W * H * 4), c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'), box = new THREE.Box3(), v = new THREE.Vector3(), s = new THREE.Vector3();
+  const old = renderer.getRenderTarget(), col = renderer.getClearColor(new THREE.Color()), al = renderer.getClearAlpha(); renderer.setClearColor(0, 0);
+  for (const t of ['ar', 'shotgun', 'smg', 'sniper', 'pistol', 'pickaxe', 'bandage', 'medkit', 'shield']) {
+    const m = makeWeaponModel(t, 0); m.rotation.set(0.12, ['bandage', 'medkit', 'shield'].includes(t) ? 0.5 : Math.PI / 2 - 0.18, 0); if (t === 'pickaxe') m.rotation.z = 0.5; sc.add(m); m.updateMatrixWorld(true); box.setFromObject(m); box.getCenter(v); box.getSize(s);
+    const k = Math.max(s.x / 2, s.y / 2 * W / H) * 1.08; cam.left = -k; cam.right = k; cam.top = k * H / W; cam.bottom = -cam.top; cam.position.set(v.x, v.y, 5); cam.updateProjectionMatrix();
+    renderer.setRenderTarget(rt); renderer.clear(); renderer.render(sc, cam); renderer.readRenderTargetPixels(rt, 0, 0, W, H, buf); const im = x.createImageData(W, H);
+    for (let y = 0; y < H; y++) for (let i = 0; i < W; i++) { const a = ((H - 1 - y) * W + i) * 4, b = (y * W + i) * 4; for (let j = 0; j < 3; j++) im.data[b + j] = 255 * Math.min(1, Math.pow(buf[a + j] / 255, 1 / 2.2) * 1.12); im.data[b + 3] = buf[a + 3]; }
+    x.putImageData(im, 0, 0); icons[t] = c.toDataURL(); sc.remove(m);
+  }
+  renderer.setRenderTarget(old); renderer.setClearColor(col, al); rt.dispose();
+}
 
 let centerT = 0;
 export function centerMsg(text, dur = 3) { els.center.innerHTML = text; els.center.classList.add('on'); centerT = dur; }
@@ -81,7 +96,7 @@ function fmtTime(s) { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60
 function drawMap(ctx, size, cx, cz, scale, full) {
   // scale: pixels per metre; (cx,cz) world point at canvas centre
   ctx.save();
-  ctx.fillStyle = '#3a8fd0'; ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = '#2a7078'; ctx.fillRect(0, 0, size, size);
   const imgPx = mapImg.width / WORLD_SIZE;
   ctx.translate(size / 2, size / 2);
   ctx.scale(scale / imgPx, scale / imgPx);
@@ -94,25 +109,25 @@ function drawMap(ctx, size, cx, cz, scale, full) {
     const [sx, sy] = toS(s.cx, s.cz);
     ctx.save();
     ctx.beginPath(); ctx.rect(0, 0, size, size); ctx.arc(sx, sy, Math.max(0, s.r * scale), 0, Math.PI * 2, true);
-    ctx.fillStyle = 'rgba(120, 40, 200, 0.45)'; ctx.fill();
+    ctx.fillStyle = 'rgba(74, 40, 110, 0.5)'; ctx.fill();
     ctx.beginPath(); ctx.arc(sx, sy, Math.max(0, s.r * scale), 0, Math.PI * 2); ctx.strokeStyle = '#c58bff'; ctx.lineWidth = 2; ctx.stroke();
     const [nx, ny] = toS(s.toX, s.toZ);
     ctx.beginPath(); ctx.arc(nx, ny, Math.max(0, s.toR * scale), 0, Math.PI * 2); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]); ctx.stroke();
     ctx.restore();
   }
   if (full) {
-    ctx.font = '700 15px Rubik, sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
+    ctx.font = '700 16px "Barlow SC", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#fff';
     ctx.shadowColor = '#000'; ctx.shadowBlur = 4;
-    for (const p of POIS) { const [x, y] = toS(p.x, p.z); ctx.fillText(p.name.toUpperCase(), x, y); }
+    for (const p of POIS) { const [x, y] = toS(p.x, p.z); ctx.fillText(p.name, x, y); }
     ctx.shadowBlur = 0;
     for (const c of G.chests) {
       if (c.kind !== 'drop' || c.opened) continue;
       const [x, y] = toS(c.x, c.z);
-      ctx.fillStyle = '#55aaff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#5fc6cf'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
     }
     if (G.bus && G.bus.t < G.bus.dur) {
       const b = G.bus; const [x0, y0] = toS(b.sx, b.sz); const [x1, y1] = toS(b.ex, b.ez);
-      ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3; ctx.setLineDash([10, 6]); ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = '#d5532b'; ctx.lineWidth = 3; ctx.setLineDash([10, 6]); ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
     }
   }
   // player arrow
@@ -120,7 +135,7 @@ function drawMap(ctx, size, cx, cz, scale, full) {
   const [px, py] = toS(p.pos.x, p.pos.z);
   ctx.save();
   ctx.translate(px, py); ctx.rotate(Math.PI - p.yaw);
-  ctx.fillStyle = '#ffd23f'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
+  ctx.fillStyle = '#d5532b'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(0, 3); ctx.lineTo(-6, 7); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.restore();
 }
@@ -140,13 +155,13 @@ function drawCompass(p, camYaw) {
   for (let d = 0; d < 360; d += 15) {
     const x = W / 2 + rel(d) * k;
     if (x < 0 || x > W) continue;
-    if (d % 45 === 0) { ctx.font = `900 ${d % 90 ? 30 : 40}px Rubik, sans-serif`; ctx.fillText(PTS[d / 45], x, 34); }
-    else { ctx.font = '500 23px Rubik, sans-serif'; ctx.globalAlpha = 0.75; ctx.fillText(d, x, 31); ctx.globalAlpha = 1; }
+    if (d % 45 === 0) { ctx.font = `700 ${d % 90 ? 30 : 40}px "Barlow SC", sans-serif`; ctx.fillText(PTS[d / 45], x, 34); }
+    else { ctx.font = '500 23px "Barlow SC", sans-serif'; ctx.globalAlpha = 0.75; ctx.fillText(d, x, 31); ctx.globalAlpha = 1; }
   }
   const mark = (deg, col) => { const x = W / 2 + Math.max(-60, Math.min(60, rel(deg))) * k; ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x, 42); ctx.lineTo(x + 10, 57); ctx.lineTo(x - 10, 57); ctx.fill(); };
   if (Math.hypot(p.pos.x - s.toX, p.pos.z - s.toZ) > s.toR) mark(bearing(s.toX, s.toZ), '#d6a8ff');
-  if (drop) mark(bearing(drop.x, drop.z), '#55aaff');
-  ctx.shadowBlur = 0; ctx.fillStyle = '#ffd23f'; ctx.fillRect(W / 2 - 1.5, 0, 3, 9);
+  if (drop) mark(bearing(drop.x, drop.z), '#5fc6cf');
+  ctx.shadowBlur = 0; ctx.fillStyle = '#d5532b'; ctx.fillRect(W / 2 - 1.5, 0, 3, 9);
 }
 
 let slotKey = '';
@@ -211,11 +226,11 @@ export function updateHud(dt, view) {
   setStyle(els.cross, 'display', view.scoped || view.hideCross ? 'none' : 'block');
   setClass(els.scope, 'on', !!view.scoped);
   setClass(els.stormtint, 'on', !!view.inStorm);
-  els.bushint.style.display = G.phase === 'bus' ? 'block' : 'none';
+  els.bushint.style.display = G.phase === 'bus' ? 'block' : 'none'; setClass(els.hud, 'aloft', p.mode === 'bus' || p.mode === 'sky' || p.mode === 'glide');
 
   if (hitT > 0) { hitT -= dt; if (hitT <= 0) els.hit.classList.remove('on'); }
   if (hurtT > 0) hurtT -= dt;
-  setStyle(els.hurt, 'opacity', String(Math.max(0, hurtT * 1.6 + (p.health < 30 && p.alive ? 0.25 + Math.sin(G.time * 5) * 0.1 : 0)).toFixed(2)));
+  view.hurt = Math.max(0, hurtT * 1.5 + (p.health < 30 && p.alive ? 0.3 + Math.sin(G.time * 5) * 0.1 : 0));
   if (centerT > 0) { centerT -= dt; if (centerT <= 0) els.center.classList.remove('on'); }
 
   // damage numbers
@@ -241,7 +256,7 @@ export function updateHud(dt, view) {
     const a = -ang - Math.PI / 2;
     dirCtx.beginPath();
     dirCtx.arc(150, 150, 120, a - 0.35, a + 0.35);
-    dirCtx.strokeStyle = `rgba(255,60,60,${Math.min(1, h.t)})`; dirCtx.lineWidth = 10; dirCtx.stroke();
+    dirCtx.strokeStyle = `rgba(255,110,70,${Math.min(1, h.t)})`; dirCtx.lineWidth = 6; dirCtx.stroke();
   }
 
   // minimap (10 Hz is plenty)
