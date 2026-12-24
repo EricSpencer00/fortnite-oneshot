@@ -2,6 +2,7 @@
 // solver and two-bone IK, hands are pinned to the weapon, so nothing slides or floats.
 import * as THREE from 'three';
 import { RARITY_HEX } from './config.js';
+import { lit, L, SUN } from './render.js';
 import { pack, kit, kitMaterial, joinGeo } from './assets.js';
 
 const P = (jacket, trim, pants, leather, skin, hair, gear) => ({ jacket, trim, pants, leather, skin, hair, gear, shirt: jacket, pack: trim });
@@ -14,23 +15,27 @@ export const SKINS = [
   P(0x2b2f33, 0xc9472f, 0x4d463b, 0x201a17, 0xdeb18d, 0x5b3a22, 'helmet'), P(0x7d8a55, 0x40302a, 0x6d6350, 0x3a2b22, 0x9d6a48, 0x1c1512, 'cap'),
 ];
 
-const ROUGH = [0.86, 0.82, 0.9, 0.62, 0.55, 0.7, 0.3, 0.12];
+const ROUGH = [0.88, 0.84, 0.92, 0.55, 0.52, 0.6, 0.32, 0.08, 0.12, 0.1, 0.38, 0.9];
 const geos = {}; let bones = null, inverses = null;
 function bodyMaterial(skin) {
-  const pal = ['jacket', 'trim', 'pants', 'leather', 'skin', 'hair'].map((k) => new THREE.Color(skin[k])); pal.push(new THREE.Color(0x9a958c), new THREE.Color(0x16262b));
+  const pal = ['jacket', 'trim', 'pants', 'leather', 'skin', 'hair'].map((k) => new THREE.Color(skin[k])); pal.push(new THREE.Color(0x9a958c), new THREE.Color(0x0b1114), new THREE.Color(0xb9aea0), new THREE.Color(skin.iris || 0x4a3222), new THREE.Color(skin.skin).multiply(new THREE.Color(1.0, 0.62, 0.55)), new THREE.Color(0x241f1b));
   const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
   const uFlash = { value: 0 }; m.userData.flash = uFlash;
   m.onBeforeCompile = (sh) => {
-    sh.uniforms.uPal = { value: pal }; sh.uniforms.uFlash = uFlash;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; varying vec2 vZone; varying vec3 vRest;').replace('#include <color_vertex>', 'vZone = color.rg; vRest = position;');
+    sh.uniforms.uPal = { value: pal }; sh.uniforms.uFlash = uFlash; sh.uniforms.tCloth = L.tCloth;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 color; varying vec2 vZone; varying vec3 vRest; varying vec3 vRestN;').replace('#include <color_vertex>', 'vZone = color.rg; vRest = position; vRestN = normal;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-        uniform vec3 uPal[8]; uniform float uFlash; varying vec2 vZone; varying vec3 vRest; const float RZ[8] = float[8](${ROUGH.map((r) => r.toFixed(2)).join(',')}); int zone;`)
-      .replace('#include <map_fragment>', `zone = int(clamp(vZone.r * 8.0, 0.0, 7.0)); float ao = clamp((vZone.g - 0.25) / 0.75, 0.0, 1.0);
-        float weave = zone < 3 ? 0.94 + 0.06 * sin(vRest.x * 900.0) * sin(vRest.y * 900.0) : 1.0; float dust = smoothstep(0.5, 0.0, vRest.y) * 0.35;
+        uniform vec3 uPal[12]; uniform float uFlash; varying vec2 vZone; varying vec3 vRest; varying vec3 vRestN; uniform sampler2D tCloth; vec3 cN; const float RZ[12] = float[12](${ROUGH.map((r) => r.toFixed(2)).join(',')}); int zone;`)
+      .replace('#include <map_fragment>', `zone = int(clamp(vZone.r * 12.0, 0.0, 11.0)); float ao = clamp((vZone.g - 0.25) / 0.75, 0.0, 1.0);
+        vec3 an = abs(vRestN); vec2 cuv = an.x > an.z ? vRest.zy : vRest.xy; if (an.y > 0.8) cuv = vRest.xz; cN = texture2D(tCloth, cuv * 1.9).rgb; vec3 cd = texture2D(tDetail, cuv * 3.1).rgb;
+        float weave = zone < 4 || zone == 11 ? 0.80 + cd.r * 0.22 + cd.b * 0.18 : zone == 4 ? 0.90 + cd.g * 0.12 + cd.r * 0.08 : 1.0; float dust = smoothstep(0.5, 0.0, vRest.y) * 0.35;
         diffuseColor.rgb = mix(uPal[zone], vec3(0.42, 0.33, 0.22), dust) * mix(0.28, 1.0, ao) * weave;`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = RZ[zone];').replace('#include <metalnessmap_fragment>', 'float metalnessFactor = zone == 6 ? 0.9 : 0.0;')
-      .replace('#include <opaque_fragment>', `float rim = pow(1.0 - max(dot(normal, normalize(vViewPosition)), 0.0), 3.5); outgoingLight += vec3(0.55, 0.42, 0.28) * rim * 0.35 * ao; outgoingLight = mix(outgoingLight, vec3(1.6, 1.3, 1.1), uFlash);
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = zone < 4 ? mix(RZ[zone], 1.0, cN.b * 0.3) : RZ[zone];')
+      .replace('#include <normal_fragment_maps>', `if (zone < 4 || zone == 11) { vec2 b = (cN.rg * 2.0 - 1.0) * (zone == 3 ? 0.35 : 0.85); vec3 t = normalize(cross(normal, vec3(0.0, 1.0, 0.001))); normal = normalize(normal + t * b.x + cross(t, normal) * b.y); }`).replace('#include <metalnessmap_fragment>', 'float metalnessFactor = zone == 6 ? 0.9 : 0.0;')
+      .replace('#include <opaque_fragment>', `if (zone == 4 || zone == 10) { float wrap = clamp(0.5 - 0.9 * dot(normal, normalize((viewMatrix * vec4(${SUN.x.toFixed(4)}, ${SUN.y.toFixed(4)}, ${SUN.z.toFixed(4)}, 0.0)).xyz)), 0.0, 1.0); outgoingLight += diffuseColor.rgb * vec3(0.55, 0.16, 0.08) * wrap * (1.0 - wrap) * 1.6 * ao; } // blood under skin
+        float rim = pow(1.0 - max(dot(normal, normalize(vViewPosition)), 0.0), 3.5); outgoingLight += vec3(0.55, 0.42, 0.28) * rim * 0.22 * ao; outgoingLight = mix(outgoingLight, vec3(1.6, 1.3, 1.1), uFlash);
         #include <opaque_fragment>`);
+    lit(sh);
   };
   m.customProgramCacheKey = () => 'islander';
   return m;
@@ -122,7 +127,7 @@ export function animateCharacter(ch, dt, s) {
   MQ[1].copy(MQ[0]).multiply(eul(lean * 0.3 + pS, tw * 0.45, -Math.sin(ph * 2 * Math.PI) * 0.03 * mv - D * Math.sin(dk) * 0.2)); place('Spine');
   const swingT = s.swing > 0 ? 1 - s.swing : 0, sw = s.swing > 0 ? Math.sin(Math.min(1, swingT * 1.35) * Math.PI * 2 - 0.4) * (1 - swingT) : 0;
   MQ[2].copy(MQ[1]).multiply(eul(lean * 0.2 + pS + breathe * 0.012 + g.slide * 0.3 + sw * 0.25, tw * 0.55 - Math.sin(ph * 2 * Math.PI) * (armed ? 0.05 : 0.2) * run * mv + (armed ? -0.22 * (1 - g.sprint) : 0) + sw * 0.5, 0)); place('Chest');
-  aimQ.setFromEuler(e.set(-pitch * 0.75, 0, 0, 'YXZ')); MQ[3].copy(MQ[2]).slerp(aimQ, 0.5); place('Neck'); MQ[4].copy(aimQ); if (g.lower > 0.05) MQ[4].multiply(eul(g.lower * 0.35, 0.12 * g.lower, 0)); if (D > 0.01) MQ[4].multiply(eul(Math.abs(Math.sin(dk)) * 0.2 * D, Math.sin(dk) * 0.3 * D, 0)); place('Head');
+  aimQ.setFromEuler(e.set(-pitch * 0.75, 0, 0, 'YXZ')); MQ[3].copy(MQ[2]).slerp(aimQ, 0.5); place('Neck'); MQ[4].copy(aimQ); if (s.look) MQ[4].multiply(eul(0.04, s.look, 0)); if (g.lower > 0.05) MQ[4].multiply(eul(g.lower * 0.35, 0.12 * g.lower, 0)); if (D > 0.01) MQ[4].multiply(eul(Math.abs(Math.sin(dk)) * 0.2 * D, Math.sin(dk) * 0.3 * D, 0)); place('Head');
   for (const S of ['L', 'R']) { const i = B['Clav' + S].i; MQ[i].copy(MQ[2]); place('Clav' + S); }
   // ---- legs
   for (let f = 0; f < 2; f++) {

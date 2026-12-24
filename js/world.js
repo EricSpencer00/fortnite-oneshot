@@ -47,7 +47,7 @@ export function buildWorld(scene, tex, mats) {
   const world = { chests: [], lootSpots: [], nodes: [], pois: POIS, houses: [], landmarks: [], obstacles: null, meshes: [], details: [], spots: {} };
   const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), p3 = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1);
   const M = (x, y, z, ry = 0, s = one) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromAxisAngle(up, ry), s);
-  const houseRects = [], blocked = [];
+  const houseRects = [], blocked = [], vines = [];
   const near = (list, x, z, m) => list.some((o) => x > o.x0 - m && x < o.x1 + m && z > o.z0 - m && z < o.z1 + m);
 
   // landmarks claim the squares; Piazza Alta keeps a fountain in the middle
@@ -80,6 +80,7 @@ export function buildWorld(scene, tex, mats) {
         const inside = nn[0] * (vx - x) + nn[2] * (vz - z) < 0 && Math.abs(nn[1]) < 0.5;
         return inside ? 0.6 : 1;
       };
+      wall.base = y;
       floor.shade = () => 0.72; trim.shade = (vx, vy) => (vy < y + 0.3 ? 0.7 : 1); trim.tint = lin(0xffffff);
       // two-storey stairs run along the east wall: never put the door there
       const doorSide = twoStory ? [0, 2, 3][Math.floor(R() * 3)] : Math.floor(R() * 4), dw = 1.8, dh = 2.7;
@@ -161,12 +162,14 @@ export function buildWorld(scene, tex, mats) {
           put('shutters', M(wx + nx * 0.03, yy, wz + nz * 0.03, YAW[s]), paint); if (R() < 0.5) put('flowerbox', M(wx + nx * 0.03, yy, wz + nz * 0.03, YAW[s]));
         }
       }
+      if (R() < 0.62) { const s = (doorSide + 1 + Math.floor(R() * 3)) % 4, [nx, nz] = DIR[s], f = rr(-0.18, 0.18) * (nx ? d : w); vines.push(M(x + nx * (w / 2 + 0.02) + (nx ? 0 : f), y, z + nz * (d / 2 + 0.02) + (nz ? 0 : f), YAW[s], new THREE.Vector3(1, twoStory ? 1.55 : 1.08, 1))); }
+      { const k = doorSide, tx = -DIR[k][1], tz = DIR[k][0]; if (R() < 0.7) vines.push(M(dc.x + dn[0] * 0.02 + tx * 2.1, y, dc.z + dn[1] * 0.02 + tz * 2.1, YAW[k], new THREE.Vector3(0.8, 1.02, 0.9))); }
       put('pot', M(dc.x + dn[0] * 0.7 - dn[1] * 1.7, y, dc.z + dn[1] * 0.7 + dn[0] * 1.7, R() * 6));
       world.houses.push({
         x, z, w, d, y, H, x0, x1, z0, z1, flat, doorOut: { x: dc.x + dn[0] * 1.6, z: dc.z + dn[1] * 1.6 }, doorIn: { x: dc.x - dn[0] * 1.3, z: dc.z - dn[1] * 1.3 },
         stair: twoStory ? { x: x1 - t - 1.2, z0: z0 + t + 0.5, z1: z0 + t + 4.7, top: y + 4.0, floorX: x1 - t - 3.4 } : null,
       });
-      if (R() < 0.7) world.chests.push({ x: rr(x0 + 1.2, x1 - 3), y: y + 0.15, z: rr(z0 + 1.2, z1 - 1.2), rot: Math.floor(R() * 4) * Math.PI / 2 });
+      if (R() < 0.7) world.chests.push({ x: rr(x0 + 1.2, twoStory ? x1 - 3.7 : x1 - 3), y: y + 0.15, z: rr(z0 + 1.2, z1 - 1.2), rot: Math.floor(R() * 4) * Math.PI / 2 });
       world.lootSpots.push({ x: rr(x0 + 1, x1 - 3), y: y + 0.15, z: rr(z0 + 1, z1 - 1) });
       if (twoStory) { world.lootSpots.push({ x: rr(x0 + 1, x1 - 4), y: y + 4.0, z: rr(z0 + 1, z1 - 1) }); if (R() < 0.6) world.chests.push({ x: rr(x0 + 1, x1 - 4), y: y + 4.0, z: rr(z0 + 1.2, z1 - 1.2), rot: 0 }); }
       else if (flat && R() < 0.5) world.lootSpots.push({ x, y: top + 0.3, z });
@@ -215,7 +218,7 @@ export function buildWorld(scene, tex, mats) {
   for (let i = 0, k = 0; i < 6000 && k < 190; i++) { const x = rr(-HALF, HALF), z = rr(-HALF, HALF), d = Math.hypot(x, z) / HALF, f = Math.sin(x * 0.021) * Math.cos(z * 0.017) + Math.sin((x + z) * 0.013); if (lavenderAt(x, z) > 0 || (d < 0.72 && f < 0.15 && R() < 0.8)) continue; if (plant(R() < 0.8 ? 'pine' : 'olive', x, z, rr(0.8, 1.3), 4.5)) k++; }
   const kinds = {}; const TR = { pine: 0.3, cypress: 0.32, olive: 0.36 }, CR = { pine: [2.2, 4.9, 7], cypress: [0.7, 1, 7.4], olive: [1.9, 2.3, 4.5] };
   for (const kind of ['pine', 'cypress', 'olive']) {
-    const list = trees.filter((t) => t.kind === kind), mk = (g, m, n, sh) => { const im = new THREE.InstancedMesh(g, m, n); im.castShadow = sh; im.receiveShadow = true; im.frustumCulled = false; im.count = 0; scene.add(im); return im; };
+    const list = trees.filter((t) => t.kind === kind), mk = (g, m, n, sh) => { const im = new THREE.InstancedMesh(g, m, n); im.castShadow = sh; im.receiveShadow = true; im.frustumCulled = false; im.count = 0; im.userData.farShade = true; scene.add(im); return im; };
     const leaf = mats['leaf_' + kind], nearN = Math.min(list.length, 90);
     const k = (kinds[kind] = { list, trunk: mk(F[kind + '_t'], mats.trunk, list.length, true), near: mk(F[kind + '_0'], leaf, nearN, true), far: mk(F[kind + '_1'], leaf, list.length, false), cap: nearN }); k.near.customDepthMaterial = leaf.userData.depth;
     for (const t of list) {
@@ -266,6 +269,8 @@ export function buildWorld(scene, tex, mats) {
   world.clear = (x, z, m = 0.7) => !near(blocked, x, z, m - 0.1) && !world.nodes.some((n) => { const c = n.collider; return x > c.minX - m && x < c.maxX + m && z > c.minZ - m && z < c.maxZ + m; });
   world.lootSpots = world.lootSpots.filter((s) => world.clear(s.x, s.z));
 
+  { const n = vines.length, vl = new THREE.InstancedMesh(F.vine_0, mats.leaf_vine, n), vt = new THREE.InstancedMesh(F.vine_t, kitMat(), n); vines.forEach((m, i) => { vl.setMatrixAt(i, m); vt.setMatrixAt(i, m); }); vl.castShadow = vl.receiveShadow = vt.receiveShadow = true; vl.customDepthMaterial = mats.leaf_vine.userData.depth; scene.add(vl, vt); }
+
   // ------------------------------------------------------------ oleander (decor)
   const bushes = []; for (let i = 0; bushes.length < 260 && i < 4000; i++) { const x = rr(-HALF, HALF), z = rr(-HALF, HALF), h = terrainHeight(x, z); if (h < 2.4 || !free(x, z, 0.8) || roadAt(x, z) > 0.1 || lavenderAt(x, z) > 0 || !world.clear(x, z, 0.4)) continue; bushes.push({ x, y: h, z, s: rr(0.7, 1.35) }); }
   const bm = new THREE.InstancedMesh(F.shrub_0, mats.leaf_shrub, bushes.length); bushes.forEach((b, i) => bm.setMatrixAt(i, M(b.x, b.y - 0.05, b.z, rr(0, 6.28), new THREE.Vector3(b.s, b.s, b.s)))); bm.receiveShadow = true; bm.castShadow = true; bm.customDepthMaterial = mats.leaf_shrub.userData.depth; scene.add(bm);
@@ -288,14 +293,14 @@ export function buildWorld(scene, tex, mats) {
 
 // Trees near the camera get full crowns and shadows, the rest a quarter of the cards.
 const NEAR = 62;
-export function updateWorld(world, cam, dt, force = false) {
+export function updateWorld(world, cam, dt, force = false, all = false) {
   if (!force && (world.treeT -= dt) > 0) return; world.treeT = 0.3; const cx = cam.x, cz = cam.z;
   for (const k of Object.values(world.trees)) {
     let a = 0, b = 0, c = 0;
     for (const t of k.list) { if (!t.node.alive) continue; const d2 = (t.x - cx) ** 2 + (t.z - cz) ** 2; k.trunk.setMatrixAt(c++, t.m); if (d2 < NEAR * NEAR && a < k.cap) k.near.setMatrixAt(a++, t.m); else k.far.setMatrixAt(b++, t.m); }
     k.trunk.count = c; k.near.count = a; k.far.count = b; for (const m of [k.trunk, k.near, k.far]) m.instanceMatrix.needsUpdate = true;
   }
-  for (const d of world.details) d.mesh.visible = (d.x - cx) ** 2 + (d.z - cz) ** 2 < d.far * d.far;
+  for (const d of world.details) d.mesh.visible = all || (d.x - cx) ** 2 + (d.z - cz) ** 2 < d.far * d.far;
 }
 
 export function restoreNodes(world) {

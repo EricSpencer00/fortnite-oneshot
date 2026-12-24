@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { lit } from './render.js';
 import { HALF, WORLD_SIZE, POIS, HILLS, LAVENDER } from './config.js';
 
 // Deterministic value noise. The analytic height function is sampled once onto the
@@ -149,7 +150,12 @@ export function makeTerrainMaterial(tex) {
         #ifndef LOW
         cl *= mix(vec3(1.0), tri(t_cliff, vWPos * 0.027, wn).rgb * 1.9, 0.6);
         #endif
-        vec3 co = texture2D(t_cobble, w * 0.23).rgb;
+        vec2 cuv = w * 0.23;
+        #ifdef POM
+        { float d2 = 0.0; for (int i = 0; i < 7; i++) d2 = max(d2, 1.0 - smoothstep(15.0, 18.5, distance(w, uPois[i]))); float vd = length(vAir);
+          if (d2 > 0.0 && vd < 26.0) { vec3 vv = normalize(vAir); vec2 st = vv.xz / max(-vv.y, 0.22) * 0.23 * 0.055 / 14.0; float h = 1.0, t = texture2D(t_cobble_n, cuv).a; vec2 g1 = dFdx(cuv), g2 = dFdy(cuv); for (int i = 0; i < 14; i++) { if (t >= h) break; cuv += st; h -= 1.0 / 14.0; t = textureGrad(t_cobble_n, cuv, g1, g2).a; } cuv = mix(cuv, w * 0.23, smoothstep(16.0, 26.0, vd)); } }
+        #endif
+        vec3 co = texture2D(t_cobble, cuv).rgb; co *= 0.72 + 0.56 * texture2D(tDetail, w * 0.045).r;
         float ns = (gA.g - 0.4) * 1.4;
         float sandW = 1.0 - smoothstep(1.3, 2.7, vWPos.y + ns), rockW = smoothstep(0.83, 0.68, wn.y + ns * 0.12);
         float road = smoothstep(0.22, 0.55, hf.b + ns * 0.35), lav = smoothstep(0.1, 0.5, hf.a), pl = 0.0;
@@ -161,13 +167,14 @@ export function makeTerrainMaterial(tex) {
         gN = wn; gR = 0.95;
         #else
         float kS = max(road, max(worn * 0.55, lav)) * (1.0 - rockW) * (1.0 - pl);
-        vec3 nS = texture2D(t_soil_n, w * 0.28).rgb, nC = tri(t_cliff_n, vWPos * 0.11, wn).rgb, nP = texture2D(t_cobble_n, w * 0.23).rgb;
+        vec3 nS = texture2D(t_soil_n, w * 0.28).rgb, nC = tri(t_cliff_n, vWPos * 0.11, wn).rgb, nP = texture2D(t_cobble_n, cuv).rgb;
         vec2 dn = (nS.rg * 2.0 - 1.0) * kS * 0.8 + (nC.rg * 2.0 - 1.0) * rockW * 1.3 + (nP.rg * 2.0 - 1.0) * pl;
         gN = normalize(wn + vec3(dn.x, 0.0, -dn.y)); gR = mix(0.95, mix(nC.b, nP.b, pl), max(rockW, pl)); gR = mix(gR, 0.35, smoothstep(0.5, -0.1, vWPos.y) * sandW);
         #endif
-        diffuseColor.rgb *= col;`)
+        col *= 0.84 + 0.32 * texture2D(tDetail, w * 0.9).g; diffuseColor.rgb *= col;`)
       .replace('#include <normal_fragment_maps>', 'normal = normalize((viewMatrix * vec4(gN, 0.0)).xyz);')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = gR;');
+    lit(shader);
   };
   return mat;
 }

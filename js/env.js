@@ -3,7 +3,7 @@
 // a few uniforms.
 import * as THREE from 'three';
 import { HF } from './terrain.js';
-import { SUN, SKY_GLSL } from './render.js';
+import { SUN, SKY_GLSL, LIGHT_GLSL, L as LIGHT, lit } from './render.js';
 
 const U = {
   uTime: { value: 0 },
@@ -35,8 +35,8 @@ export function setGrassBlockers(builds, center) {
 }
 export function makeGrass(scene, quality) {
   if (quality === 'low') return null;
-  const spacing = quality === 'high' ? 0.34 : 0.48;
-  const radius = quality === 'high' ? 36 : 28;
+  const spacing = quality === 'ultra' ? 0.25 : quality === 'high' ? 0.32 : 0.46;
+  const radius = quality === 'ultra' ? 48 : quality === 'high' ? 38 : 28;
   const n = Math.ceil((radius * 2) / spacing);
   // one clump = 3 crossed tapered blades
   const P = [], H = [];
@@ -86,7 +86,7 @@ export function makeGrass(scene, quality) {
         float ang = r1 * 6.2831;
         vec3 p = position;
         p = vec3(p.x * cos(ang) - p.z * sin(ang), p.y, p.x * sin(ang) + p.z * cos(ang));
-        float tuft = 0.65 + 0.7 * hash(floor(wxz * 0.35));
+        vec2 tg = floor(wxz * 0.45); float tuft = 0.55 + 0.95 * pow(hash(tg), 1.6) + (hash(c + 7.7) > 0.965 ? 0.9 : 0.0);
         p *= vec3(1.35, (0.20 + r2 * 0.24) * tuft, 1.35) * s; if (lavRow > 0.5) p *= vec3(1.5, 2.2 / tuft, 1.5);
         // wind: big rolling gusts + small flutter, stronger at the tip
         float gust = sin(wxz.x * 0.08 + uTime * 1.3) * 0.5 + sin(wxz.y * 0.11 + uTime * 0.9) * 0.5;
@@ -102,19 +102,20 @@ export function makeGrass(scene, quality) {
     fragmentShader: `
       uniform float fogDensity; uniform vec3 fogColor;
       varying float vH; varying float vTint; varying float vLav; varying vec3 vAir; varying float vDist;
-      ${SKY_GLSL}
+      ${SKY_GLSL} ${LIGHT_GLSL}
       void main(){
+        vec3 wp = cameraPosition + vAir; float sh = farSun(wp) * cloudSun(wp);
         vec3 S = vec3(${SUN.x.toFixed(4)}, ${SUN.y.toFixed(4)}, ${SUN.z.toFixed(4)});
         vec3 base = mix(vec3(0.075, 0.105, 0.025), vec3(0.12, 0.14, 0.035), vTint), tip = mix(vec3(0.27, 0.34, 0.085), vec3(0.50, 0.46, 0.16), vTint * vTint);
         if (vLav > 0.5) { base = vec3(0.10, 0.15, 0.08); tip = mix(vec3(0.30, 0.18, 0.55), vec3(0.46, 0.30, 0.72), vTint); }
         vec3 col = mix(base, tip, smoothstep(vLav > 0.5 ? 0.45 : 0.0, 1.0, vH));
         float back = pow(max(dot(normalize(vAir), S), 0.0), 3.0); // light through the blades
-        col *= 0.85 + 0.75 * vH + back * vH * vec3(2.6, 2.0, 0.9);
+        col *= mix(vec3(0.34, 0.42, 0.55), vec3(1.0), sh) * (0.55 + 1.05 * vH) + sh * back * vH * vec3(2.6, 2.0, 0.9); float patchy = texture2D(tDetail, wp.xz * 0.02).r; col = mix(col, col * vec3(1.45, 1.12, 0.62), smoothstep(0.5, 0.75, patchy) * (1.0 - vLav));
         float dist = length(vAir), a = 1.0 - exp(-dist * fogDensity); col = mix(col, skyAir(normalize(vec3(vAir.x, 0.05 * dist, vAir.z))), a * a);
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
-  mat.uniforms.uTime = U.uTime; mat.uniforms.uCenter = U.uCenter; mat.uniforms.uHF = U.uHF; mat.uniforms.uExtent = U.uExtent;
+  Object.assign(mat.uniforms, { tFar: LIGHT.tFar, uFar: LIGHT.uFar, uFarOn: LIGHT.uFarOn, tDetail: LIGHT.tDetail }); mat.uniforms.uTime = U.uTime; mat.uniforms.uCenter = U.uCenter; mat.uniforms.uHF = U.uHF; mat.uniforms.uExtent = U.uExtent;
   mat.uniforms.uBlock = { value: blockRects }; mat.uniforms.uBlockY = { value: blockY };
   grass = new THREE.Mesh(blade, mat);
   grass.frustumCulled = false; grass.receiveShadow = false;
@@ -155,7 +156,7 @@ export function makeWater(scene) {
 // ---------------------------------------------------------------- leaves
 // Alpha-tested leaf cards: tinted, swaying, and glowing a little when backlit.
 export function leafMaterial(map, lo, hi, amount) {
-  const m = new THREE.MeshStandardMaterial({ map, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.72, envMapIntensity: 0.8 });
+  const m = new THREE.MeshStandardMaterial({ map, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.62, envMapIntensity: 0.7, alphaToCoverage: true });
   const L = new THREE.Color(lo), Hc = new THREE.Color(hi);
   const sway = (v) => v.replace('#include <common>', '#include <common>\nuniform float uTime; attribute vec4 color; varying vec4 vLeaf;')
     .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -173,6 +174,7 @@ export function leafMaterial(map, lo, hi, amount) {
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);') // canopy normals, not card normals
       .replace('#include <opaque_fragment>', `outgoingLight += diffuseColor.rgb * vec3(1.5, 1.15, 0.5) * pow(max(dot(-normalize(vViewPosition), normalize((viewMatrix * vec4(${SUN.x.toFixed(4)}, ${SUN.y.toFixed(4)}, ${SUN.z.toFixed(4)}, 0.0)).xyz)), 0.0), 3.0) * vLeaf.r;
         #include <opaque_fragment>`);
+    lit(sh);
   };
   const d = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map, alphaTest: 0.42, side: THREE.DoubleSide });
   d.onBeforeCompile = (sh) => { sh.uniforms.uTime = U.uTime; sh.vertexShader = sway(sh.vertexShader); };

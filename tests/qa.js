@@ -167,6 +167,11 @@ o.keys.delete('KeyW'); o.keys.delete('ShiftLeft'); o.tick(20); o.keys.add('KeyC'
       b.goal={...g}; b.goalKind='wander'; legs++; let t=0; while(b.goal && t<14){ o.sim(1/30); t+=1/30; } if(b.goal){ bad.push(name+' @'+h.x+','+h.z+' stopped '+b.pos.toArray().map(v=>v.toFixed(1))); start(); } } }
   delete b.decide; b.alive=false; b.mode='dead'; b.deadT=9; ok('bots can use every staircase', legs>20 && !bad.length, (legs-bad.length)+'/'+legs+' routes'+(bad.length?': '+bad.slice(0,6).join('; '):'')); }
 
+// ---- island-wide light: the baked sun map agrees with the world, and nothing blurs in play
+{ const R=await import('../js/render.js'); const d=R.L.tFar.value.image.data, N=2048; let lit=0, wrong=0, n=0; const V3=P.pos.clone(); const depth=(x,y)=>{ const i=(y*N+x)*4; return d[i]/256+d[i+1]/65536+d[i+2]/16777216; };
+  for(let i=0;i<400;i++){ const x=Math.sin(i*7.1)*150, z=Math.cos(i*3.7)*150, y=TT.terrainHeight(x,z)+0.3; if(y<2) continue; const q=V3.set(x,y,z).clone().applyMatrix4(R.L.uFar.value).multiplyScalar(0.5).addScalar(0.5), sun=depth(Math.floor(q.x*N),Math.floor(q.y*N))+0.0016>=q.z; const h=m.rayWorld(x,y,z,R.SUN.x,R.SUN.y,R.SUN.z,120); if(h&&h.collider&&h.collider.kind==='node') continue; n++; if(sun) lit++; if(sun===!!h) wrong++; }
+  ok('baked island shadows match the world', n>150 && lit>n*0.4 && wrong/n<0.12, lit+' lit of '+n+', '+wrong+' disagree'); }
+
 // ---- Auto graphics: real frame times in, quality out
 { const run=(ms,n)=>{ for(let i=0;i<n;i++) o.autoQuality(ms/1000); }, was=G.settings.quality; G.settings.quality='auto'; G.phase='menu'; o.setDrawing(true);
   o.setAutoLevel('high'); run(16,600); const smooth=o.quality; o.setAutoLevel('high'); run(400,14); const crawl=o.quality; o.setAutoLevel('high'); run(33,95); const meh=o.quality; o.setDrawing(false); G.settings.quality=was; o.setAutoLevel('low');
