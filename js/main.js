@@ -691,10 +691,11 @@ function makePlayer() {
 
 // ------------------------------------------------------------------ loop
 let simNow = 0, blockT = 0;
-let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsCheckT = 0;
+let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsSkip = 3;
 function frame(now) {
   requestAnimationFrame(frame);
   let dt = (now - last) / 1000; last = now;
+  autoQuality(dt);
   if (dt > 0.05) dt = 0.05;
   tick(dt, now);
 }
@@ -726,7 +727,6 @@ function tick(dt, now) {
     updateFx(dt);
     updateHud(dt, view);
     mouse.lPressed = false;
-    autoQuality(dt);
   } else if (G.phase === 'menu' && ready) menuScene(dt, now / 1000);
   else if (!needsDraw) return; // the pause screen is a still: don't burn the GPU
   needsDraw = G.phase !== 'paused';
@@ -753,18 +753,20 @@ function placeMenu() {
 }
 
 
-function autoQuality(dt) {
-  if (G.settings.quality !== 'auto' || G.phase !== 'play') return;
-  fpsAcc += dt; fpsN++;
-  fpsCheckT += dt;
-  if (fpsCheckT < 3) return;
-  const fps = fpsN / fpsAcc;
-  fpsAcc = 0; fpsN = 0; fpsCheckT = 0;
-  if (fps < 46) {
-    if (dpr > 1) { dpr = Math.max(1, dpr - 0.25); renderer.setPixelRatio(dpr); resize(); }
-    else if (autoLevel !== 'low') { autoLevel = autoLevel === 'high' ? 'medium' : 'low'; applyQuality(); resize(); }
-    else if (dpr > 0.55) { dpr = Math.max(0.55, dpr - 0.1); renderer.setPixelRatio(dpr); resize(); }
-  }
+// Auto graphics: judged on real elapsed time, from the title screen on, so a slow
+// machine settles within a few frames instead of a minute into the match.
+function autoQuality(real) {
+  if (G.settings.quality !== 'auto' || !drawing || !ready || G.phase === 'paused' || document.hidden) { fpsAcc = fpsN = 0; fpsSkip = 2; return; }
+  if (fpsSkip > 0) { fpsSkip--; return; } // the frames after a change include shader compiles
+  fpsAcc += real; fpsN++;
+  if (fpsN < 4 || fpsAcc < 2.5) return;
+  const fps = fpsN / fpsAcc; fpsAcc = fpsN = 0;
+  if (fps >= 46) return;
+  if (fps < 20 && autoLevel !== 'low') autoLevel = 'low';
+  else if (dpr > 1) { dpr = Math.max(1, dpr - 0.25); renderer.setPixelRatio(dpr); resize(); fpsSkip = 2; return; }
+  else if (autoLevel !== 'low') autoLevel = autoLevel === 'high' ? 'medium' : 'low';
+  else { if (dpr > 0.5) { dpr = Math.max(0.5, dpr - 0.1); renderer.setPixelRatio(dpr); resize(); fpsSkip = 2; } return; }
+  applyQuality(); resize(); fpsSkip = 2;
 }
 
 // ------------------------------------------------------------------ boot
@@ -834,7 +836,7 @@ $('vol').oninput = (e) => { G.settings.volume = +e.target.value; saveSettings();
 // debug/test hook
 window.__osr = {
   G, startMatch, keys, mouse, cam, view,
-  setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
+  get quality() { return quality; }, setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
   // fast-forward the simulation (testing aid)
   tick(n = 1) { for (let i = 0; i < n; i++) { simNow += 33; tick(1 / 30, simNow); } },
   sim(seconds, step = 1 / 30) { const t0 = performance.now(); for (let t = 0; t < seconds && (G.phase === 'play' || G.phase === 'bus'); t += step) updateMatch(step); return performance.now() - t0; },

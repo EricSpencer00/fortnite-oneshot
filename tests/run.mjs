@@ -55,6 +55,8 @@ const run = {
   },
   async smoke() {
     const { page, errors, offsite, boot } = await open();
+    // this browser renders in software, so Auto must notice and step down on the title screen
+    await page.waitForFunction(() => window.__osr.quality === 'low', null, { timeout: 60000 }).catch(() => fail('Auto graphics did not step down on a slow renderer'));
     if (shots) await page.screenshot({ path: `${shots}/menu.png` });
     await page.click('#play');
     await page.waitForFunction(() => window.__osr.G.phase === 'bus');
@@ -72,7 +74,8 @@ const run = {
 };
 for (const s of suites) {
   if (!run[s]) { fail(`unknown suite ${s}`); continue; }
-  console.log(s); const page = await run[s](); await page.close();
+  console.log(s);
+  try { const page = await run[s](); await page.close(); } catch (e) { fail(`${s} crashed: ${e.message}`); }
 }
 await browser.close(); server.close();
 console.log(failed ? `${failed} failure(s)` : 'all good');
