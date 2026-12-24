@@ -10,12 +10,15 @@ def noise(beta=2.0, lo=1, hi=400, sx=1, sy=1, seed=0, n=N):
 sm = lambda a, b, x: (lambda t: t * t * (3 - 2 * t))(np.clip((x - a) / (b - a), 0, 1))
 def lin(h): return np.array([((h >> s) & 255) / 255 for s in (16, 8, 0)])
 def mix(a, b, t): return a + (b - a) * t[..., None]
-def save(name, col, h, rough, strength=2.0, q=82, size=N):
+def save(name, col, h, rough, strength=2.0, q=82, size=N, height=False):
     gx = (np.roll(h, -1, 1) - np.roll(h, 1, 1)) * N / 2 * strength / 100; gy = (np.roll(h, -1, 0) - np.roll(h, 1, 0)) * N / 2 * strength / 100; l = np.sqrt(gx ** 2 + gy ** 2 + 1)
     nm = np.stack([-gx / l * .5 + .5, gy / l * .5 + .5, np.broadcast_to(np.clip(rough, 0, 1), h.shape)], -1)
     for a, s, qq, z in ((col, '', q, size), (nm, '_n', 80, 512)):
         if s and name in ('grass', 'sand', 'bark'): continue
-        im = Image.fromarray((np.clip(a, 0, 1) * 255).astype('u1')); im = im.resize((z, z), Image.LANCZOS) if z != N else im; im.save(f'{OUT}/{name}{s}.webp', quality=qq, method=6)
+        im = Image.fromarray((np.clip(a, 0, 1) * 255).astype('u1')); im = im.resize((z, z), Image.LANCZOS) if z != N else im; 
+        if s and height:
+            a8 = Image.fromarray((np.clip((h - h.min()) / (h.max() - h.min()), 0, 1) * 255).astype('u1')).resize(im.size, Image.LANCZOS); im = im.convert('RGBA'); im.putalpha(a8); im.save(f'{OUT}/{name}{s}.webp', quality=qq, alpha_quality=60, method=6, exact=True); continue
+        im.save(f'{OUT}/{name}{s}.webp', quality=qq, method=6)
 def voro(n, jit=.8, sx=1, sy=1, seed=1):
     r = np.random.default_rng(seed); gx, gy = n * sx, n * sy; P = (np.stack(np.meshgrid(np.arange(gx), np.arange(gy)), -1) + .5 + r.uniform(-.5, .5, (gy, gx, 2)) * jit); X, Y = xx * gx, yy * gy; ci, cj = X.astype(int), Y.astype(int)
     d1 = np.full((N, N), 9.); d2 = d1.copy(); idx = np.zeros((N, N), int)
@@ -32,7 +35,7 @@ def tiles():
     arch = np.sqrt(np.clip(1 - ((fu - .5) / .5) ** 2, 0, 1)); h = arch * .75 + fv * .32 + noise(1.6, 10, 200, seed=6) * .05; r = rng.uniform(size=(V, U))[row, col]; r2 = rng.uniform(size=(V, U))[row, col]
     c = mix(mix(lin(0xb4573a), lin(0xd48a5c), r), np.ones(3) * lin(0x8c4632), (r2 > .82) * .8); c = mix(c, lin(0xe2b58c), np.clip(noise(2, 2, 60, seed=7) * .4 - .05, 0, .5)); ao = (.42 + .58 * arch ** .8) * (1 - .55 * sm(.16, 0, fv)); c = c * ao[..., None] * (1 + noise(1.5, 30, 300, seed=8) * .08)[..., None]; save('tiles', c, h, .78 + r * .1, 5)
 def cobble():
-    d, e, i, r = voro(9, .75, seed=3); k = sm(.02, .2, e); h = k * .5 + (1 - d) * .25 * k + noise(1.7, 10, 250, seed=9) * .06; c = mix(lin(0xb7a88c), lin(0xd6c8ab), r[i]); c = mix(c, lin(0x9f9684), (r[(i * 7) % len(r)] > .75) * .7); c = mix(lin(0x7f7054), c, k) * (.8 + .2 * k + noise(1.6, 8, 200, seed=10) * .1)[..., None]; save('cobble', c, h, .82 - k * .08, 3)
+    d, e, i, r = voro(9, .75, seed=3); k = sm(.02, .2, e); h = k * .5 + (1 - d) * .25 * k + noise(1.7, 10, 250, seed=9) * .06; c = mix(lin(0xb7a88c), lin(0xd6c8ab), r[i]); c = mix(c, lin(0x9f9684), (r[(i * 7) % len(r)] > .75) * .7); c = mix(lin(0x7f7054), c, k) * (.8 + .2 * k + noise(1.6, 8, 200, seed=10) * .1)[..., None]; save('cobble', c, h, .82 - k * .14, 3, height=True)
 def grass():
     a, b, c = noise(2, 2, 40, seed=12), noise(1.3, 40, 400, 1, .35, seed=13), noise(1.3, 40, 400, .35, 1, seed=14); t = np.clip(.5 + a * .35 + (b + c) * .28, 0, 1); col = mix(lin(0x5f7434), lin(0xa3ab58), t); col = mix(col, lin(0xc2b276), np.clip(noise(2, 2, 30, seed=15) * .8 - .25, 0, .6)); save('grass', col * (.86 + .28 * t)[..., None], (b + c) * .5, .92, 1.6)
 def soil():
@@ -49,6 +52,14 @@ def sheet():
     w = np.sin(xx * 16 * 2 * np.pi); b = noise(1.8, 2, 200, seed=25); rust = np.clip(noise(2, 2, 40, seed=26) * 1.2 - .3, 0, 1); c = mix(lin(0x7fa3a2), lin(0x9dbab4), np.clip(.5 + b * .4, 0, 1)); c = mix(c, lin(0xa4623a), rust * .8) * (.82 + .18 * w)[..., None]; save('sheet', c, w * .35 + b * .05, .42 + rust * .45, 3)
 def bark():
     a = noise(1.9, 3, 300, 1.6, .28, seed=27); rid = 1 - np.abs(a) * 2; c = mix(lin(0x5a4634), lin(0xa08466), np.clip(.45 + rid * .4, 0, 1)); save('bark', c, rid * .7, .93, 4, size=512)
+def brick():
+    V = 12; r = (yy * V).astype(int); fy = yy * V % 1; w = 5; x = xx * w + (r % 2) * .5; ci = x.astype(int) % w; fx = x % 1; wob = noise(1.8, 6, 200, seed=31) * .05; e = sm(.0, .07, fx + wob) * sm(1, .93, fx + wob) * sm(0, .16, fy + wob) * sm(1, .84, fy + wob); q = rng.uniform(size=(V, w))[r, ci]; b = noise(1.7, 6, 400, seed=32)
+    c = mix(mix(lin(0xa4583c), lin(0xc98a62), q), lin(0x7a3f2e), (q > .8) * .6) * (1 + b * .16)[..., None]; c = mix(lin(0xb9ab92) * .85, c, e); save('brick', c, e * .6 + b * .2, .9, 3)
+def cloth():  # fabric: weave plus soft folds (normal only)
+    wv = np.sin(xx * 2 * np.pi * 128) * np.sin(yy * 2 * np.pi * 128) * .035; f = noise(2.8, 2, 24, 1, .45, seed=33); rid = 1 - np.abs(noise(2.6, 2, 18, .5, 1.2, seed=34)) * 1.6; h = f * .35 + rid * .35 + wv; save('cloth', np.ones((N, N, 3)), h, .8 + wv * 2, 1.5); os.remove(f'{OUT}/cloth.webp')
+def detail():  # r: broad mottling, g: fine grain, b: streaks and scratches
+    a, b = noise(2, 1, 24, seed=35), noise(1.2, 16, 256, seed=36); st = noise(1.6, 2, 300, 3.2, .22, seed=37)
+    Image.fromarray((np.clip(np.stack([a, b, st], -1) * .5 + .5, 0, 1) * 255).astype('u1')).resize((512, 512), Image.LANCZOS).save(f'{OUT}/detail.webp', quality=88, method=6)
 # --- leaf cards: 2x2 atlas (pine, cypress, olive, blossom shrub). colour is near-white luminance, tinted in game
 def leaves():
     S = 1024; im = Image.new('RGBA', (S * 2, S * 2), (110, 120, 90, 0)); r = np.random.default_rng(5)
@@ -75,11 +86,11 @@ def leaves():
     im = im.resize((S, S), Image.LANCZOS); a = np.array(im).astype('f'); al = a[..., 3:] / 255; blur = np.array(Image.fromarray((a[..., :3] * al).astype('u1')).filter(ImageFilter.GaussianBlur(12))).astype('f'); wb = np.array(Image.fromarray((al[..., 0] * 255).astype('u1')).filter(ImageFilter.GaussianBlur(12))).astype('f')[..., None] / 255
     rgb = np.where(al > .5, a[..., :3], blur / np.maximum(wb, .02)); Image.fromarray(np.concatenate([np.clip(rgb, 0, 255), a[..., 3:]], -1).astype('u1')).save(f'{OUT}/leaves.webp', quality=82, alpha_quality=80, method=6, exact=True)
 if __name__ == '__main__':
-    for f in (plaster, tiles, cobble, grass, soil, sand, cliff, planks, blocks, sheet, bark, leaves): f()
+    for f in (plaster, tiles, cobble, grass, soil, sand, cliff, planks, blocks, sheet, bark, brick, cloth, detail, leaves): f()
     fs = sorted(os.listdir(OUT)); print(sum(os.path.getsize(f'{OUT}/{f}') for f in fs) // 1024, 'KB')
     if len(sys.argv) > 1:
         W = Image.new('RGB', (1600, 1200), (90, 130, 170)); k = 0
         for f in fs:
-            if '_n' in f: continue
+            if '_n' in f and 'cloth' not in f: continue
             im = Image.open(f'{OUT}/{f}').convert('RGBA').resize((400, 400)); W.paste(im, ((k % 4) * 400, (k // 4) * 400), im); k += 1
         W.save(sys.argv[1])

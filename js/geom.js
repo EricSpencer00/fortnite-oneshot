@@ -3,9 +3,9 @@
 import * as THREE from 'three';
 
 export class GeoBatch {
-  constructor() { this.pos = []; this.nrm = []; this.uv = []; this.idx = []; this.col = []; this.shade = null; this.tint = [1, 1, 1]; }
+  constructor() { this.pos = []; this.nrm = []; this.uv = []; this.idx = []; this.col = []; this.bas = []; this.base = 0; this.shade = null; this.tint = [1, 1, 1]; }
   // per-vertex tint x baked shading
-  paint(vs, n) { for (const v of vs) { const k = this.shade ? this.shade(v[0], v[1], v[2], n) : 1; this.col.push(this.tint[0] * k, this.tint[1] * k, this.tint[2] * k); } }
+  paint(vs, n) { for (let i = 0; i < vs.length; i++) this.bas.push(this.base); for (const v of vs) { const k = this.shade ? this.shade(v[0], v[1], v[2], n) : 1; this.col.push(this.tint[0] * k, this.tint[1] * k, this.tint[2] * k); } }
   quad(a, b, c, d, n, uvs) {
     const base = this.pos.length / 3;
     for (const v of [a, b, c, d]) this.pos.push(v[0], v[1], v[2]);
@@ -63,6 +63,7 @@ export class GeoBatch {
     g.setAttribute('normal', new THREE.Float32BufferAttribute(this.nrm, 3));
     g.setAttribute('uv', new THREE.Float32BufferAttribute(this.uv, 2));
     g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute('base', new THREE.Float32BufferAttribute(this.bas, 1));
     g.setIndex(this.idx);
     g.computeBoundingSphere();
     g.computeBoundingBox();

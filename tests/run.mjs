@@ -19,8 +19,8 @@ const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--ena
 let failed = 0;
 const fail = (m) => { failed++; console.log('  FAIL', m); };
 
-async function open(query = '') {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+async function open(query = '', viewport = { width: 1280, height: 720 }) {
+  const page = await browser.newPage({ viewport });
   const errors = [], offsite = [];
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
@@ -66,7 +66,7 @@ const run = {
     return page;
   },
   async smoke() {
-    const { page, errors, offsite, boot } = await open();
+    const { page, errors, offsite, boot } = await open('', { width: 800, height: 450 }); // CI draws in software: keep the pixel count down
     const gpu = await page.evaluate(() => [window.__osr.gpuName, window.__osr.quality]);
     console.log(`  ${gpu[0]}: Auto picked ${gpu[1]}`);
     if (/swiftshader|llvmpipe/i.test(gpu[0]) && gpu[1] !== 'low') fail('Auto graphics should start on Low without a GPU');

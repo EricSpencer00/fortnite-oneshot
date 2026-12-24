@@ -1,6 +1,7 @@
 // Quantised vertex packs written by tools/blender. One fetch per pack, no parsing.
 import * as THREE from 'three';
 import { asset } from './config.js';
+import { lit } from './render.js';
 
 const packs = {};
 export async function loadPack(name) {
@@ -55,16 +56,23 @@ export function kitMaterial(paint = 0xffffff, opts = {}) {
   m.userData.paint = uPaint.value;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uPaint = uPaint;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vPaint; uniform vec3 uPaint;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vPaint; varying vec3 vObj; varying vec3 vObjN; uniform vec3 uPaint;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvObj = position; vObjN = normal;')
       .replace('#include <color_vertex>', `vColor = vec4(color.rgb * color.rgb, color.a); vPaint = uPaint;
         #ifdef USE_INSTANCING_COLOR
           vPaint = instanceColor;
         #endif`);
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vPaint;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+        varying vec3 vPaint; varying vec3 vObj; varying vec3 vObjN; vec3 kD;`)
       .replace('#include <color_fragment>', `float isPaint = step(6.0 * max(vColor.r, vColor.b) + 0.004, vColor.g);
-        diffuseColor.rgb = mix(vColor.rgb, vPaint * vColor.g * 1.1, isPaint);`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = fract(vColor.a * 1.9999);')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 1.0 - step(0.5, vColor.a);');
+        diffuseColor.rgb = mix(vColor.rgb, vPaint * vColor.g * 1.1, isPaint);
+        // grain, streaks and handling wear in object space, so guns and crates hold up close
+        vec3 an = abs(vObjN); vec2 kuv = an.x > an.y && an.x > an.z ? vObj.zy : an.y > an.z ? vObj.xz : vObj.xy; kD = texture2D(tDetail, kuv * 2.3).rgb * 0.6 + texture2D(tDetail, kuv * 0.37 + 0.2).rgb * 0.4;
+        diffuseColor.rgb *= 0.80 + kD.g * 0.22 + kD.b * 0.20;`)
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(fract(vColor.a * 1.9999) + (kD.b - 0.5) * 0.35, 0.04, 1.0);')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = 1.0 - step(0.5, vColor.a);')
+      .replace('#include <normal_fragment_maps>', 'normal = normalize(normal + (vec3(dFdx(kD.g), dFdy(kD.g), 0.0)) * -0.25);');
+    lit(sh);
   };
   m.customProgramCacheKey = () => 'kit';
   return m;

@@ -3,7 +3,8 @@ import { BOT_COUNT, BOT_NAMES, PLAYER, HEALS, WEAPONS, asset } from './config.js
 import { G } from './state.js';
 import { buildTerrainMesh, renderMapImage, terrainHeight, buildHeightField } from './terrain.js';
 import { makeGrass, makeWater, leafMaterial, initEnv, updateEnv, setGrassBlockers } from './env.js';
-import { SUN, installAir, makeSky, makePipeline } from './render.js';
+import { SUN, L, lit, setFarMode, bakeFarShadow, installAir, makeSky, makePipeline } from './render.js';
+import { makeAtmosphere } from './atmosphere.js';
 import { loadPack, kitMaterial } from './assets.js';
 import { buildWorld, restoreNodes, updateWorld } from './world.js';
 import { moveActor, rayWorld, groundHeight, queryBox } from './physics.js';
@@ -27,7 +28,7 @@ try { Object.assign(G.settings, JSON.parse(localStorage.getItem('osr-settings') 
 for (const [k, lo, hi, def] of [['sens', 0.2, 3, 1], ['volume', 0, 1, 0.6], ['fov', 70, 120, 92]]) {
   const v = Number(G.settings[k]); G.settings[k] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
 }
-if (!['auto', 'low', 'medium', 'high'].includes(G.settings.quality)) G.settings.quality = 'auto';
+if (!['auto', 'low', 'medium', 'high', 'ultra'].includes(G.settings.quality)) G.settings.quality = 'auto';
 const career = { matches: 0, wins: 0, elims: 0, best: 0 };
 try { Object.assign(career, JSON.parse(localStorage.getItem('osr-career') || '{}')); } catch (e) { /* private mode */ }
 function showCareer() {
@@ -60,6 +61,7 @@ let sky = null;
 // the slider is the horizontal angle on a 16:9 screen; three wants the vertical one
 const baseFov = () => 2 * Math.atan(Math.tan(G.settings.fov * Math.PI / 360) / (16 / 9)) * 180 / Math.PI;
 
+let air = null;
 let needsDraw = true, drawing = true; // drawing=false lets tests tick without rasterising
 // No GPU behind WebGL (acceleration off, remote desktop, CI)? Don't make Auto find out the hard way.
 const gpuName = (() => { const gl = renderer.getContext(), x = gl.getExtension('WEBGL_debug_renderer_info'); return String(gl.getParameter(x ? x.UNMASKED_RENDERER_WEBGL : gl.RENDERER)); })();
@@ -73,11 +75,12 @@ function applyQuality() {
   const sh = quality !== 'low';
   renderer.shadowMap.enabled = sh; sun.castShadow = sh;
   if (grassMesh) grassMesh.visible = quality !== 'low';
+  setFarMode(quality === 'low');
   // Low: simpler ground shading and plain texture filtering, the two biggest per-pixel costs
   const ground = scene.getObjectByName('ground'), an = quality === 'low' ? 1 : quality === 'medium' ? Math.min(4, aniso) : aniso;
-  if (ground) { if (quality === 'low') ground.material.defines.LOW = 1; else delete ground.material.defines.LOW; }
+  if (ground) { if (quality === 'low') ground.material.defines.LOW = 1; else delete ground.material.defines.LOW; if (quality === 'high' || quality === 'ultra') ground.material.defines.POM = 1; else delete ground.material.defines.POM; }
   for (const t of Object.values(G.tex || {})) if (t.anisotropy !== an) { t.anisotropy = an; t.needsUpdate = true; }
-  const ms = quality === 'high' ? 4096 : 2048;
+  const ms = quality === 'high' || quality === 'ultra' ? 4096 : 2048;
   if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
   scene.traverse((o) => { if (o.material) { const ms2 = Array.isArray(o.material) ? o.material : [o.material]; ms2.forEach((m) => { m.needsUpdate = true; }); } });
 }
@@ -99,24 +102,34 @@ function loadTex(name, srgb = true) {
   }, undefined, () => rej(new Error(`texture ${name}`))));
 }
 async function loadAssets() {
-  const names = ['plaster', 'tiles', 'cobble', 'grass', 'soil', 'sand', 'cliff', 'planks', 'blocks', 'sheet', 'bark', 'leaves'], normals = ['plaster', 'tiles', 'cobble', 'soil', 'cliff', 'planks', 'blocks', 'sheet'].map((n) => n + '_n');
+  const names = ['plaster', 'tiles', 'cobble', 'grass', 'soil', 'sand', 'cliff', 'planks', 'blocks', 'sheet', 'bark', 'brick', 'leaves'], normals = ['plaster', 'tiles', 'cobble', 'soil', 'cliff', 'planks', 'blocks', 'sheet', 'brick', 'cloth'].map((n) => n + '_n').concat('detail');
   const tex = {}, jobs = [...names.map((n) => loadTex(n).then((t) => { tex[n] = t; })), ...normals.map((n) => loadTex(n, false).then((t) => { tex[n] = t; })), loadPack('kit'), loadPack('foliage'), loadPack('islander')]; let done = 0;
   await Promise.all(jobs.map((j) => j.then(() => { $('loadbar').style.width = `${Math.round(++done / jobs.length * 88)}%`; })));
-  tex.leaves.wrapS = tex.leaves.wrapT = THREE.ClampToEdgeWrapping; return tex;
+  tex.leaves.wrapS = tex.leaves.wrapT = THREE.ClampToEdgeWrapping; L.tDetail.value = tex.detail; L.tCloth.value = tex.cloth_n; return tex;
 }
 
 function makeMats(tex) {
   // colour + packed normal (xy) and roughness (z)
-  const pbr = (n, o = {}, k = 1) => {
+  const pbr = (n, { wall = false, ...o } = {}, k = 1) => {
     const m = new THREE.MeshStandardMaterial({ map: tex[n], normalMap: tex[n + '_n'], normalScale: new THREE.Vector2(k, k), roughness: 1, ...o });
-    m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', 'vec3 mapN = vec3(texture2D(normalMap, vNormalMapUv).xy * 2.0 - 1.0, 0.0); mapN.z = sqrt(max(0.05, 1.0 - dot(mapN.xy, mapN.xy)));')).replace('#include <roughnessmap_fragment>', 'float roughnessFactor = texture2D(normalMap, vNormalMapUv).b;'); };
-    m.customProgramCacheKey = () => 'pbr'; return m;
+    m.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_maps>', THREE.ShaderChunk.normal_fragment_maps.replace('vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;', 'vec3 mapN = vec3(texture2D(normalMap, vNormalMapUv).xy * 2.0 - 1.0, 0.0); mapN.z = sqrt(max(0.05, 1.0 - dot(mapN.xy, mapN.xy)));')).replace('#include <roughnessmap_fragment>', 'float roughnessFactor = texture2D(normalMap, vNormalMapUv).b;');
+      // weathering: mottled tone, grime near the ground, rain streaks, and plaster fallen off old brick
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp; varying vec3 vWn; attribute float base; varying float vBase;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvWp = (modelMatrix * vec4(position, 1.0)).xyz; vWn = normal; vBase = base;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWp; varying vec3 vWn; varying float vBase; ${wall ? 'uniform sampler2D tBrick, tBrickN; float bk; vec2 buv;' : ''}`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          { vec2 q = vec2(vWp.x + vWp.z, vWp.y); float broad = texture2D(tDetail, q * 0.06).r, fine = texture2D(tDetail, q * 0.55).g; diffuseColor.rgb *= 0.80 + 0.26 * broad + 0.12 * fine;
+          ${wall ? `float up = vWp.y - vBase, side = step(abs(vWn.y), 0.5); vec3 dmg = texture2D(tDetail, q * 0.085 + 0.37).rgb; float edge = dmg.r + (dmg.g - 0.5) * 0.10 + 0.10 * smoothstep(1.5, 0.0, up);
+            bk = smoothstep(0.742, 0.752, edge) * side; buv = q * 0.52; vec3 bc = texture2D(tBrick, buv).rgb * (0.7 + 0.5 * broad); diffuseColor.rgb = mix(diffuseColor.rgb, bc, bk); diffuseColor.rgb *= 1.0 - 0.45 * smoothstep(0.70, 0.742, edge) * (1.0 - bk) * side;
+            float run = texture2D(tDetail, vec2(q.x * 0.9, q.y * 0.05)).b; diffuseColor.rgb *= mix(vec3(1.0), vec3(0.66, 0.60, 0.50), side * smoothstep(0.55, 0.85, run) * 0.55); diffuseColor.rgb *= mix(vec3(0.60, 0.53, 0.42), vec3(1.0), clamp(smoothstep(-0.1, 0.9, up + (broad - 0.5) * 1.2) + 1.0 - side, 0.0, 1.0));` : ''} }`);
+      if (wall) { sh.uniforms.tBrick = { value: tex.brick }; sh.uniforms.tBrickN = { value: tex.brick_n }; sh.fragmentShader = sh.fragmentShader.replace('mapN.xy *= normalScale;', 'mapN.xy *= normalScale; { vec2 b2 = texture2D(tBrickN, buv).xy * 2.0 - 1.0; mapN = mix(mapN, vec3(b2 * 1.3, 0.8), bk); }'); }
+      lit(sh); };
+    m.customProgramCacheKey = () => 'pbr' + wall; return m;
   };
   const V = { vertexColors: true };
   return {
-    plaster: pbr('plaster', V, 0.55), tiles: pbr('tiles', V, 1.1), cobble: pbr('cobble', V), blocks: pbr('plaster', { ...V, color: 0xe9d9ba }, 0.35), dark: new THREE.MeshStandardMaterial({ color: 0x15110d, roughness: 0.4 }),
+    plaster: pbr('plaster', { ...V, wall: true }, 0.7), tiles: pbr('tiles', V, 1.1), cobble: pbr('cobble', V), blocks: pbr('plaster', { ...V, color: 0xe9d9ba }, 0.35), dark: new THREE.MeshStandardMaterial({ color: 0x15110d, roughness: 0.4 }),
     trunk: kitMaterial(), kitPaint: kitMaterial(0xffffff), isle: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1 }),
-    leaf_pine: leafMaterial(tex.leaves, 0x2c3f1a, 0x6f8234, 0.10), leaf_cypress: leafMaterial(tex.leaves, 0x1c2f1a, 0x4a6230, 0.16), leaf_olive: leafMaterial(tex.leaves, 0x4e5a3c, 0xa3ab80, 0.09), leaf_shrub: leafMaterial(tex.leaves, 0x33491f, 0x7d9148, 0.05),
+    leaf_pine: leafMaterial(tex.leaves, 0x2c3f1a, 0x6f8234, 0.10), leaf_cypress: leafMaterial(tex.leaves, 0x1c2f1a, 0x4a6230, 0.16), leaf_olive: leafMaterial(tex.leaves, 0x4e5a3c, 0xa3ab80, 0.09), leaf_shrub: leafMaterial(tex.leaves, 0x33491f, 0x7d9148, 0.05), leaf_vine: leafMaterial(tex.leaves, 0x2f4a1e, 0x6d8a3c, 0.03),
     build_wood: pbr('planks'), build_stone: pbr('blocks'), build_metal: pbr('sheet', { metalness: 0.35 }),
   };
 }
@@ -740,6 +753,9 @@ function tick(dt, now) {
   if (sky) sky.material.uniforms.uTime.value = now / 1000;
   if (G.world) updateWorld(G.world, camera.position, dt);
   const gr = pipeline.grade; gr.storm += ((view.inStorm && G.phase !== 'menu' ? 1 : 0) - gr.storm) * Math.min(1, dt * 3); gr.hurt = G.phase === 'menu' ? 0 : view.hurt || 0;
+  if (air) air.update(now / 1000, dt, camera);
+  // shallow focus is for the title portrait only: blur in play would hide people
+  const d = pipeline.dof; d.amount = G.phase === 'menu' ? 0.015 : 0; if (d.amount) d.focus = camera.position.distanceTo(tmp2.copy(G.player.pos).setY(G.player.pos.y + 1.4)) - 0.06;
   pipeline.render(now / 1000);
 }
 
@@ -747,12 +763,12 @@ function tick(dt, now) {
 let ready = false; const MENU = { x: 0, z: 0, yaw: 0 };
 function menuScene(dt, t) {
   const p = G.player; if (!MENU.set) placeMenu();
-  p.pos.set(MENU.x, terrainHeight(MENU.x, MENU.z), MENU.z); p.vel.set(0, 0, 0); p.ch.root.visible = true; p.ch.root.position.copy(p.pos); const a = MENU.yaw + Math.sin(t * 0.13) * 0.10; p.ch.root.rotation.y = MENU.yaw + 0.55;
+  p.pos.set(MENU.x, terrainHeight(MENU.x, MENU.z), MENU.z); p.vel.set(0, 0, 0); p.ch.root.visible = true; p.ch.root.position.copy(p.pos); const a = MENU.yaw + Math.sin(t * 0.13) * 0.10; p.ch.root.rotation.y = MENU.yaw + 0.42;
   setHeld(p.ch, 'menu', 'ar', 4); p.ch.lod = 0;
-  animateCharacter(p.ch, dt, { lower: 0.3, airT: 0, vy: 0, moveYaw: 0, speed: 0, onGround: true, pitch: 0.02, yaw: 0, mode: 'ground', holding: 'ar', kick: 0, swing: 0, emote: false, dead: false, crouch: false, slide: false, reload: 0 });
-  camera.position.set(p.pos.x + Math.sin(a) * 3.0, p.pos.y + 1.28 + Math.sin(t * 0.21) * 0.05, p.pos.z + Math.cos(a) * 3.0);
-  const right = tmp.set(Math.cos(a), 0, -Math.sin(a)), wide = innerWidth / innerHeight > 1.2; tmp2.copy(p.pos).addScaledVector(right, wide ? -0.95 : 0); tmp2.y += 1.42; camera.lookAt(tmp2);
-  if (camera.fov !== 46) { camera.fov = 46; camera.updateProjectionMatrix(); cam.fov = baseFov(); } aimSun(p.pos.x - Math.sin(a) * 30, p.pos.y, p.pos.z - Math.cos(a) * 30);
+  animateCharacter(p.ch, dt, { lower: 0.3, airT: 0, vy: 0, moveYaw: 0, speed: 0, onGround: true, pitch: 0.02, yaw: 0, look: -0.38 + Math.sin(t * 0.31) * 0.12, mode: 'ground', holding: 'ar', kick: 0, swing: 0, emote: false, dead: false, crouch: false, slide: false, reload: 0 });
+  camera.position.set(p.pos.x + Math.sin(a) * 2.05, p.pos.y + 1.42 + Math.sin(t * 0.21) * 0.05, p.pos.z + Math.cos(a) * 2.05);
+  const right = tmp.set(Math.cos(a), 0, -Math.sin(a)), wide = innerWidth / innerHeight > 1.2; tmp2.copy(p.pos).addScaledVector(right, wide ? -0.62 : 0); tmp2.y += 1.36; camera.lookAt(tmp2);
+  if (camera.fov !== 42) { camera.fov = 42; camera.updateProjectionMatrix(); cam.fov = baseFov(); } aimSun(p.pos.x - Math.sin(a) * 30, p.pos.y, p.pos.z - Math.cos(a) * 30);
 }
 function placeMenu() {
   MENU.set = true; const q = new URLSearchParams(location.search).get('menu'); [MENU.x, MENU.z, MENU.yaw] = q ? q.split(',').map(Number) : [-150, 152, -2.2];
@@ -788,10 +804,11 @@ async function boot() {
   makeWater(scene);
   grassMesh = makeGrass(scene, quality === 'low' ? 'medium' : quality);
   if (grassMesh) grassMesh.visible = quality !== 'low';
+  setFarMode(quality === 'low');
   initEnv();
   initFx(scene);
   initStormVisual(scene);
-  busMesh = makeBusMesh(scene);
+  busMesh = makeBusMesh(scene); air = makeAtmosphere(scene);
   initHud(renderMapImage(768, G.world));
   G.player = makePlayer();
   G.actors.push(G.player);
@@ -804,7 +821,7 @@ async function boot() {
   G.storm = newStorm();
   applyQuality();
   // warm up shaders so the first frame of the match doesn't hitch
-  updateWorld(G.world, camera.position, 0, true); makeIcons(renderer, scene.environment); renderer.compile(scene, camera); ready = true;
+  updateWorld(G.world, camera.position, 0, true, true); bakeFarShadow(renderer, scene, (o) => !o.castShadow && o.name !== 'ground' && !o.userData.farShade || o.isSkinnedMesh); makeIcons(renderer, scene.environment); renderer.compile(scene, camera); ready = true;
 
   $('loadbar').style.width = '100%'; $('loading').classList.add('hidden'); document.body.classList.add('ready'); showCareer();
   $('play').disabled = false;
