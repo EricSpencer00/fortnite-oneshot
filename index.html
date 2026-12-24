@@ -5,36 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Oneshot Royale</title>
 <meta name="description" content="A free browser battle royale against 29 bots. Drop, loot, build, win.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Rubik:wght@500;700;900&display=swap" rel="stylesheet">
-<link rel="modulepreload" href="https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js">
-<link rel="stylesheet" href="style.css?v=dev">
-<!-- ?v=dev is replaced with the commit hash at deploy time (cache busting behind Cloudflare) -->
+<link rel="modulepreload" href="./vendor/three/three.module.min.js">
+<meta name="theme-color" content="#0b1530">
+<meta property="og:title" content="Oneshot Royale">
+<meta property="og:description" content="A free browser battle royale against 29 bots. Drop, loot, build, win.">
+<meta property="og:image" content="https://ericspencer.us/fortnite-oneshot/assets/title.webp">
+<link rel="icon" type="image/webp" href="assets/icon_pickaxe.webp">
+<link rel="stylesheet" href="style.css">
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-  "./js/actor.js": "./js/actor.js?v=dev",
-  "./js/audio.js": "./js/audio.js?v=dev",
-  "./js/bot.js": "./js/bot.js?v=dev",
-  "./js/build.js": "./js/build.js?v=dev",
-  "./js/character.js": "./js/character.js?v=dev",
-  "./js/combat.js": "./js/combat.js?v=dev",
-  "./js/config.js": "./js/config.js?v=dev",
-  "./js/fx.js": "./js/fx.js?v=dev",
-  "./js/fun.js": "./js/fun.js?v=dev",
-  "./js/env.js": "./js/env.js?v=dev",
-  "./js/geom.js": "./js/geom.js?v=dev",
-  "./js/hud.js": "./js/hud.js?v=dev",
-  "./js/loot.js": "./js/loot.js?v=dev",
-  "./js/main.js": "./js/main.js?v=dev",
-  "./js/physics.js": "./js/physics.js?v=dev",
-  "./js/robot.js": "./js/robot.js?v=dev",
-  "./js/state.js": "./js/state.js?v=dev",
-  "./js/storm.js": "./js/storm.js?v=dev",
-  "./js/terrain.js": "./js/terrain.js?v=dev",
-  "./js/world.js": "./js/world.js?v=dev"
+  "three": "./vendor/three/three.module.min.js",
+  "three/addons/": "./vendor/three/addons/"
 } }
 </script>
 </head>
@@ -50,6 +31,9 @@
   <div id="hurt"></div>
   <canvas id="dmgdir" width="300" height="300"></canvas>
 
+  <div id="compass"><canvas width="840" height="60"></canvas></div>
+  <div id="lockhint">Click to take control</div>
+
   <div id="topright">
     <canvas id="minimap" width="200" height="200"></canvas>
     <div id="counters">
@@ -64,6 +48,7 @@
   <div id="xpfeed"></div>
   <div id="center-msg"></div>
   <div id="elim-msg"></div>
+  <div id="ammohint"></div>
   <div id="prompt"></div>
   <div id="progress"><div><i></i></div><span></span></div>
 
@@ -86,6 +71,7 @@
       <div data-m="2"><span class="mi metal"></span><b>0</b></div>
     </div>
     <div id="ammo"><b id="mag">-</b><span id="reserve"></span></div>
+    <div id="wname"></div>
   </div>
 
   <div id="dmgnums"></div>
@@ -101,27 +87,33 @@
     <p class="tag">30 drop in. One walks out.</p>
     <p id="touchnote" class="hidden">Best on a computer — this game needs a keyboard and mouse.</p>
     <button id="play" class="big">PLAY</button>
+    <p id="career"></p>
     <div class="row">
       <label>Bots
         <select id="difficulty"><option value="easy">Easy</option><option value="normal" selected>Normal</option><option value="hard">Hard</option></select>
       </label>
-      <label>Graphics
-        <select id="quality"><option value="auto" selected>Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
-      </label>
     </div>
-    <div class="row">
-      <label>Sensitivity <input id="sens" type="range" min="0.2" max="3" step="0.05" value="1"></label>
-      <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.6"></label>
-    </div>
-    <div class="row">
-      <label>Aim (right click)
-        <select id="aimmode"><option value="hold">Hold</option><option value="toggle">Toggle</option></select>
-      </label>
-      <label class="checks">
-        <span><input type="checkbox" id="rawinput" checked> Raw mouse input</span>
-        <span><input type="checkbox" id="invscroll"> Invert scroll</span>
-      </label>
-    </div>
+    <div id="menu-settings"><div id="settings">
+      <div class="row">
+        <label>Graphics
+          <select id="quality"><option value="auto" selected>Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
+        </label>
+        <label>Aim (right click)
+          <select id="aimmode"><option value="hold">Hold</option><option value="toggle">Toggle</option></select>
+        </label>
+      </div>
+      <div class="row">
+        <label>Sensitivity <input id="sens" type="range" min="0.2" max="3" step="0.05" value="1"></label>
+        <label>Volume <input id="vol" type="range" min="0" max="1" step="0.05" value="0.6"></label>
+      </div>
+      <div class="row">
+        <label><span>Field of view <output id="fovv">80°</output></span> <input id="fov" type="range" min="60" max="110" step="1" value="80"></label>
+        <label class="checks">
+          <span><input type="checkbox" id="rawinput" checked> Raw mouse input</span>
+          <span><input type="checkbox" id="invscroll"> Invert scroll</span>
+        </label>
+      </div>
+    </div></div>
     <details class="controls"><summary>Controls</summary>
       <div class="grid">
         <span>WASD</span>Move<span>Mouse</span>Aim<span>Left click</span>Fire / use<span>Right click</span>Aim down sights
@@ -132,13 +124,15 @@
       <p class="mm"><b>Magic Mouse / trackpad:</b> swipe once on the mouse to change one slot (in build mode it changes piece). No right click? Hold <b>Ctrl</b> and click to aim, or turn on "Secondary click" in System Settings › Mouse. Set Aim to <i>Toggle</i> to aim with one click. Leave <i>Raw mouse input</i> on for consistent aim without macOS acceleration.</p>
     </details>
   </div>
-  <div id="loading">Loading island…</div>
+  <div id="loading" role="status">Loading island…</div>
+  <div id="loadtrack"><i id="loadbar"></i></div>
 </div>
 
 <div id="pause" class="screen hidden">
   <div class="panel">
     <h2>PAUSED</h2>
     <button id="resume" class="big">RESUME</button>
+    <div id="pause-settings"></div>
     <button id="quit">Quit to menu</button>
   </div>
 </div>
@@ -154,6 +148,6 @@
   </div>
 </div>
 
-<script type="module" src="./js/main.js?v=dev"></script>
+<script type="module" src="./js/main.js"></script>
 </body>
 </html>

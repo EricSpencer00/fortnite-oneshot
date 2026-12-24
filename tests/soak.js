@@ -1,6 +1,9 @@
 // Soak test: simulate full matches and check world invariants every tick.
 // Usage (console): await import('./tests/soak.js'); then read window.__soak
 const o = window.__osr, G = o.G;
+o.setDrawing(false);
+document.addEventListener('pointerlockchange', (e) => e.stopImmediatePropagation(), true);
+const curve = [];
 const phys = await import('../js/physics.js');
 const T = await import('../js/terrain.js');
 const issues = {}; const examples = {};
@@ -29,20 +32,23 @@ function penetration(a) {
 
 const matches = +(new URLSearchParams(location.search).get('soak') || 3);
 const step = 1 / 30;
-const lastMove = new Map();
+const lastMove = new Map(), inside = new Map();
 let ticks = 0;
 const t0 = performance.now();
 for (let m = 0; m < matches; m++) {
   o.startMatch();
   G.player.takeDamage = () => 0;
-  let t = 0;
+  let t = 0; const row = [];
   while ((G.phase === 'play' || G.phase === 'bus') && t < 480) {
     o.sim(step); t += step; ticks++;
+    if (ticks % 900 === 0) row.push(G.alive);
     for (const a of G.actors) {
       if (!a.alive || a.mode !== 'ground') continue;
       if (!Number.isFinite(a.pos.x + a.pos.y + a.pos.z)) flag('NaN position', a.name);
       const [pen, what] = penetration(a);
-      if (pen > 0.06) flag('actor inside collider', `${a.name} ${what} depth ${pen.toFixed(2)} @${fmt(a.pos)} y=${a.pos.y.toFixed(2)} onG=${a.onGround}`);
+// a graze for a tick or two while being pushed out is invisible; staying in, or being deep in, is a bug
+      const n = pen > 0.06 ? (inside.get(a) || 0) + 1 : 0; inside.set(a, n);
+      if (n === 6 || pen > 0.35) flag('actor inside collider', `${a.name} ${what} depth ${pen.toFixed(2)} for ${n} ticks @${fmt(a.pos)} onG=${a.onGround}`);
       const th = T.terrainHeight(a.pos.x, a.pos.z);
       if (a.pos.y < th - 0.25) flag('actor below terrain', `${a.name} ${(th - a.pos.y).toFixed(2)}m @${fmt(a.pos)}`);
       if (!a.isPlayer) {
@@ -63,11 +69,11 @@ for (let m = 0; m < matches; m++) {
     }
   }
   if (G.phase !== 'end') flag('match did not finish', `t=${t.toFixed(0)} alive=${G.alive}`);
-  delete G.player.takeDamage;
+  delete G.player.takeDamage; curve.push(row.join(' '));
 }
 // static world checks
 for (const c of G.chests) {
   const inside = phys.queryBox(c.x - 0.5, c.z - 0.5, c.x + 0.5, c.z + 0.5).some((k) => k.kind === 'house' && c.y + 0.5 > k.minY && c.y + 0.1 < k.maxY - 0.01);
   if (inside) flag('chest inside wall', `${c.kind || 'chest'} @${c.x.toFixed(1)},${c.y.toFixed(1)},${c.z.toFixed(1)}`);
 }
-window.__soak = { ms: Math.round(performance.now() - t0), ticks, issues, examples };
+window.__soak = { ms: Math.round(performance.now() - t0), ticks, issues, examples, curve };

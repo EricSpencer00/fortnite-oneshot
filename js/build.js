@@ -64,13 +64,7 @@ export function computePlacement(actor, type, pitch = 0) {
   base = Math.round(base * 10) / 10;
   if (pitch > 0.55 && type !== 'ramp') base += CELL;
   let cx = Math.floor(actor.pos.x / CELL), cz = Math.floor(actor.pos.z / CELL);
-  if (type === 'wall') {
-    // wall on the far edge of the current cell
-    const lx = actor.pos.x / CELL - cx, lz = actor.pos.z / CELL - cz;
-    // if we're right against the edge, still use this cell; if far from it, also fine
-    void lx; void lz;
-    return { type, cx, cz, y: base, dir };
-  }
+  if (type === 'wall') return { type, cx, cz, y: base, dir }; // far edge of the current cell
   // floors/ramps go in the next cell over unless we're still near the back of this one
   const lx = actor.pos.x / CELL - cx, lz = actor.pos.z / CELL - cz;
   const along = fx ? (fx > 0 ? lx : 1 - lx) : (fz > 0 ? lz : 1 - lz);
@@ -137,7 +131,7 @@ export function canPlace(actor, p) {
   }
   if (p.type !== 'ramp') {
     for (const a of G.actors) {
-      if (!a.alive || a === actor && p.type === 'wall') continue;
+      if (!a.alive || (a === actor && a.isPlayer && p.type === 'wall')) continue;
       if (a.pos.x + 0.35 > box.minX && a.pos.x - 0.35 < box.maxX && a.pos.z + 0.35 > box.minZ && a.pos.z - 0.35 < box.maxZ &&
         a.pos.y + 1.7 > box.minY && a.pos.y < box.maxY - 0.3) return false;
     }

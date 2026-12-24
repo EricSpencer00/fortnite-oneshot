@@ -63,7 +63,20 @@ export const POIS = [
   { name: 'Frenzy Farm', x: -175, z: 15 },
 ];
 
+// dirt roads between towns (indices into POIS), and hills that break up sightlines
+export const ROADS = [[1, 0], [1, 2], [1, 3], [1, 5], [0, 6], [6, 4], [4, 5], [5, 3], [0, 2]];
+export const HILLS = [
+  { x: 72, z: -52, r: 34, h: 17 }, { x: -88, z: -32, r: 32, h: 15 }, { x: -46, z: 78, r: 34, h: 19 },
+  { x: 82, z: 34, r: 24, h: 11 }, { x: -20, z: -160, r: 34, h: 16 }, { x: 185, z: -40, r: 28, h: 13 },
+];
+
 export const PLAYER = {
   walk: 6.2, sprint: 8.6, adsMul: 0.55, jump: 8.2, radius: 0.42, height: 1.8,
   maxHealth: 100, maxShield: 100,
+  jumpBuffer: 0.13, coyote: 0.1, // seconds of forgiveness for early / late jump presses
 };
+
+// Asset URL. The production build stamps a version so CDN caches never mix releases.
+/* global __BUILD__ */
+const VER = typeof __BUILD__ === 'undefined' ? '' : `?v=${__BUILD__}`;
+export const asset = (name) => `assets/${name}${VER}`;

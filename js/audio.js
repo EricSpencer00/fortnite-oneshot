@@ -9,13 +9,17 @@ export function initAudio() {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     master = ctx.createGain();
     master.gain.value = G.settings.volume;
-    master.connect(ctx.destination);
+    // a full lobby firing at once would clip without this
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.ratio.value = 6; comp.attack.value = 0.003; comp.release.value = 0.18;
+    master.connect(comp); comp.connect(ctx.destination);
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 0.6, ctx.sampleRate);
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   } catch (e) { ctx = null; }
 }
 
+export function pauseAudio(on) { if (ctx) (on ? ctx.suspend() : ctx.resume()).catch(() => {}); }
 export function setVolume(v) { if (master) master.gain.value = v; }
 
 const SHOT = {
@@ -62,13 +66,15 @@ function tone(freq, dur, type = 'sine', vol = 0.2, slide = 0) {
   o.connect(g); g.connect(master); o.start(t); o.stop(t + dur);
 }
 
-function noiseHit(dur, freq, vol) {
+function noiseHit(dur, freq, vol, pan = 0) {
   if (!ctx) return;
   const t = ctx.currentTime;
   const src = ctx.createBufferSource(); src.buffer = noiseBuf;
   const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq;
   const g = ctx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-  src.connect(f); f.connect(g); g.connect(master); src.start(t, Math.random() * 0.3, dur + 0.05);
+  src.connect(f); f.connect(g);
+  if (pan && ctx.createStereoPanner) { const p = ctx.createStereoPanner(); p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p); p.connect(master); } else g.connect(master);
+  src.start(t, Math.random() * 0.3, dur + 0.05);
 }
 
 export const sfx = {
@@ -88,6 +94,10 @@ export const sfx = {
   land: () => { if (!ctx) return; noiseHit(0.12, 400, 0.25); tone(90, 0.15, 'sine', 0.25, 0.5); },
   jump: () => tone(300, 0.1, 'sine', 0.08, 1.8),
   step: () => noiseHit(0.04, 900 + Math.random() * 400, 0.05),
+  // someone else's footsteps: louder than your own, panned, gone past 20 m
+  stepNear: (k, pan) => noiseHit(0.07, 500 + Math.random() * 250, 0.32 * k * k, pan),
+  chestHum: (k, pan) => { noiseHit(0.5, 1800, 0.05 * k, pan); tone(1046 + Math.random() * 40, 0.5, 'sine', 0.035 * k, 1.12); },
+  splinter: () => noiseHit(0.18, 1800, 0.2),
   glider: () => { tone(500, 0.25, 'triangle', 0.1, 0.6); noiseHit(0.3, 1500, 0.12); },
   shieldBreak: () => { tone(1800, 0.25, 'triangle', 0.16, 0.4); noiseHit(0.2, 4000, 0.15); },
   llama: () => { [784, 988, 1175, 1568].forEach((f, i) => setTimeout(() => tone(f, 0.2, 'square', 0.08), i * 60)); },
