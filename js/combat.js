@@ -79,6 +79,8 @@ export function fireWeapon(shooter, origin, dir, muzzle, spread, verifyFrom = nu
     playShot(it.type, d, tmpA.dot(camRight));
   }
   if (shooter.isPlayer || d < 80) muzzleFlash(muzzle);
+  if (G.onShot) G.onShot(shooter);
+  const hits = new Map(); // victim → one combined hit marker / number per trigger pull
 
   for (let p = 0; p < w.pellets; p++) {
     spreadDir(dir, spread, tmpDir);
@@ -101,21 +103,28 @@ export function fireWeapon(shooter, origin, dir, muzzle, spread, verifyFrom = nu
       if (it.type === 'shotgun') dmg *= dist < 8 ? 1 : Math.max(0.25, 1 - (dist - 8) / 26);
       else if (it.type !== 'sniper') dmg *= dist < 50 ? 1 : Math.max(0.65, 1 - (dist - 50) / 300);
       if (hit.head) { dmg *= w.head; headHit = true; }
-      if (!shooter.isPlayer && !hit.actor.isPlayer) dmg *= 0.35; // keep the bot-vs-bot pace sane
+      if (!shooter.isPlayer && !hit.actor.isPlayer) dmg *= 0.3; // keep the bot-vs-bot pace sane
       const wasShield = hit.actor.shield > 0;
       const dealt = hit.actor.takeDamage(Math.round(dmg), shooter, { weapon: it.type, head: hit.head });
       total += dealt; anyHit = true;
       if (!hit.actor.alive) killed = true;
       burst(tmpEnd, wasShield ? 0x5ac8ff : 0xff4d4d, 5, 3, 0.35, 1);
       if (wasShield && hit.actor.shield <= 0 && G.onShieldBreak) G.onShieldBreak(hit.actor, shooter);
-      if (shooter.isPlayer && G.onHitConfirm) G.onHitConfirm(tmpEnd, Math.round(dealt), hit.head, wasShield);
+      const h = hits.get(hit.actor);
+      if (h) { h.dmg += dealt; h.head = h.head || hit.head; } else hits.set(hit.actor, { dmg: dealt, head: hit.head, shield: wasShield, at: tmpEnd.clone() });
     } else if (hit.type === 'collider') {
       if (hit.collider.kind === 'build') damageBuild(hit.collider.ref, w.damage * mult * 0.9, shooter);
+      // crates splinter under fire, so they're cover you can lose
+      else if (hit.collider.kind === 'node' && hit.collider.ref.kind === 'crate' && hit.collider.ref.alive) {
+        const n = hit.collider.ref; n.hp -= w.damage * mult * 0.7;
+        if (n.hp <= 0) { destroyNode(G.world, n); burst(tmpEnd, 0xb08050, 14, 6, 0.6); }
+      }
       if (p < 4) burst(tmpEnd, 0xcfc2a0, 3, 2.5, 0.3, 1);
     } else if (hit.type === 'terrain') {
       if (p < 4) burst(tmpEnd, 0x8c7a5a, 3, 2, 0.3, 1);
     }
   }
+  if (shooter.isPlayer && G.onHitConfirm) for (const h of hits.values()) if (h.dmg > 0) G.onHitConfirm(h.at, Math.round(h.dmg), h.head, h.shield);
   return { hit: anyHit, head: headHit, total, killed };
 }
 
@@ -124,9 +133,9 @@ export function harvest(actor, node, at) {
   const dmg = 50;
   node.hp -= dmg;
   const mat = MATS[node.mat];
-  const gain = node.kind === 'car' ? 12 : node.kind === 'rock' ? 10 : 12;
+  const gain = node.kind === 'rock' ? 10 : node.kind === 'crate' ? 9 : 12;
   actor.mats[mat] = Math.min(999, actor.mats[mat] + gain);
-  burst(at, node.kind === 'tree' ? 0x8b5a2b : node.kind === 'rock' ? 0x999999 : 0xcccccc, 7, 3, 0.45);
+  burst(at, node.kind === 'tree' || node.kind === 'crate' ? 0x8b5a2b : node.kind === 'rock' ? 0x999999 : 0xcccccc, 7, 3, 0.45);
   if (actor.isPlayer && G.onHarvest) G.onHarvest(mat, gain, at);
   if (node.hp <= 0) destroyNode(G.world, node);
 }

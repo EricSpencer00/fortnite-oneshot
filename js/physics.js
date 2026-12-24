@@ -93,8 +93,10 @@ export function groundHeight(x, z, feetY, r, step = 0.6) {
   return g;
 }
 
+// Returns true if it had to push the actor out of something.
 function depenetrate(a, r, h, step) {
   const p = a.pos;
+  let moved = false;
   const list = queryBox(p.x - r, p.z - r, p.x + r, p.z + r);
   for (let i = 0; i < list.length; i++) {
     const c = list[i];
@@ -104,6 +106,7 @@ function depenetrate(a, r, h, step) {
       const sh = rampHeightAt(c, Math.min(c.maxX, Math.max(c.minX, p.x)), Math.min(c.maxZ, Math.max(c.minZ, p.z)));
       if (sh <= p.y + 0.62 || sh - 0.25 >= p.y + h) continue;
       // out the side of the slab (perpendicular to its slope)
+      moved = true;
       const alongX = c.ramp.dir === 1 || c.ramp.dir === 3;
       if (alongX) { const a1 = p.z + r - c.minZ, a2 = c.maxZ - (p.z - r); p.z += a1 < a2 ? -(a1 + 0.001) : a2 + 0.001; }
       else { const a1 = p.x + r - c.minX, a2 = c.maxX - (p.x - r); p.x += a1 < a2 ? -(a1 + 0.001) : a2 + 0.001; }
@@ -113,10 +116,12 @@ function depenetrate(a, r, h, step) {
     const ox1 = p.x + r - c.minX, ox2 = c.maxX - (p.x - r);
     const oz1 = p.z + r - c.minZ, oz2 = c.maxZ - (p.z - r);
     if (ox1 <= 0 || ox2 <= 0 || oz1 <= 0 || oz2 <= 0) continue;
+    moved = true;
     const m = Math.min(ox1, ox2, oz1, oz2);
     if (m === ox1) p.x -= ox1 + 0.001; else if (m === ox2) p.x += ox2 + 0.001;
     else if (m === oz1) p.z -= oz1 + 0.001; else p.z += oz2 + 0.001;
   }
+  return moved;
 }
 
 // Move an actor {pos, vel, onGround} with radius r and height h.
@@ -173,8 +178,6 @@ export function moveActor(a, dt, r, h) {
   // depenetrate: if something appeared inside us (fresh build, corner squeeze)
   depenetrate(a, r, h, step);
 
-
-
   // vertical
   const wasGround = a.onGround;
   const prevY = p.y;
@@ -184,7 +187,13 @@ export function moveActor(a, dt, r, h) {
     const list = queryBox(p.x - r * 0.7, p.z - r * 0.7, p.x + r * 0.7, p.z + r * 0.7);
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
-      if (c.ramp || c.noBlock) continue;
+      if (c.noBlock) continue;
+      if (c.ramp) { // the underside of a ramp is solid too
+        if (p.x < c.minX || p.x > c.maxX || p.z < c.minZ || p.z > c.maxZ) continue;
+        const under = rampHeightAt(c, p.x, p.z) - 0.25;
+        if (under < p.y + h && under > prevY + h - 0.6) { p.y = under - h; a.vel.y = 0; }
+        continue;
+      }
       if (c.minY < p.y + h && c.minY > p.y + h - 0.6 && c.maxY > p.y + h) {
         p.y = c.minY - h; a.vel.y = 0;
       }
@@ -220,7 +229,21 @@ export function moveActor(a, dt, r, h) {
   } else if (wasGround && a.vel.y <= 0 && p.y - g < 0.7) {
     p.y = g; a.vel.y = 0; a.onGround = true; // snap down slopes/ramps
   } else a.onGround = false;
-  depenetrate(a, r, h, a.onGround ? 0.62 : 0.25); // last word: never end a tick inside geometry
+  // last word: never end a tick inside geometry. Corners can push us from one box into
+  // the next, so repeat; if we're wedged for good, fall back to where the tick began.
+  const st = a.onGround ? 0.62 : 0.25;
+  for (let i = 0; i < 4 && depenetrate(a, r, h, st); i++) if (i === 3) {
+    p.x = px0; p.z = pz0; a.vel.x = a.vel.z = 0;
+    // boxed in with a ramp slab through us (built on top of someone): stand on it instead
+    for (const c of queryBox(p.x - 0.05, p.z - 0.05, p.x + 0.05, p.z + 0.05)) {
+      if (!c.ramp || c.noBlock) continue;
+      const sh = rampHeightAt(c, p.x, p.z);
+      if (sh > p.y && sh < p.y + h) { p.y = sh; a.vel.y = 0; break; }
+    }
+  }
+  // being pushed sideways on a slope can leave the feet under the new spot's ground
+  const th = terrainHeight(p.x, p.z);
+  if (p.y < th) { p.y = th; if (a.vel.y < 0) a.vel.y = 0; a.onGround = true; }
 }
 
 // ---------------------------------------------------------------- raycasts

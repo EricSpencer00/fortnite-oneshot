@@ -1,0 +1,16 @@
+{
+  "name": "oneshot-royale",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "python3 -m http.server 8000",
+    "build": "node build.mjs",
+    "test": "node tests/run.mjs qa soak",
+    "test:dist": "node build.mjs && node tests/run.mjs smoke --root=dist"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright": "1.63.0"
+  }
+}

@@ -1,6 +1,6 @@
 // DOM HUD. Writes are diffed so we don't thrash layout every frame.
 import * as THREE from 'three';
-import { WEAPONS, HEALS, RARITY_COLORS, RARITY_NAMES, WORLD_SIZE, MATS, POIS } from './config.js';
+import { WEAPONS, HEALS, RARITY_COLORS, RARITY_NAMES, WORLD_SIZE, MATS, POIS, asset } from './config.js';
 import { G } from './state.js';
 
 const $ = (id) => document.getElementById(id);
@@ -9,7 +9,7 @@ function setText(el, v) { if (cache.get(el) !== v) { cache.set(el, v); el.textCo
 function setStyle(el, k, v) { const st = el._st || (el._st = {}); if (st[k] !== v) { st[k] = v; el.style[k] = v; } }
 function setClass(el, c, on) { el.classList.toggle(c, on); }
 
-let els, mapImg, mini, miniCtx, big, bigCtx, dirCtx;
+let els, mapImg, mini, miniCtx, big, bigCtx, dirCtx, cmpCtx, cmpKey = '', dirDirty = false;
 const dmgPool = [], dmgActive = [];
 const hurtDirs = [];
 
@@ -26,7 +26,9 @@ export function initHud(mapCanvas) {
   };
   mini = $('minimap'); miniCtx = mini.getContext('2d');
   big = els.bigmap.querySelector('canvas'); bigCtx = big.getContext('2d');
+  Object.assign(els, { lockhint: $('lockhint'), ammohint: $('ammohint'), ammo: $('ammo'), wname: $('wname') });
   dirCtx = $('dmgdir').getContext('2d');
+  cmpCtx = document.querySelector('#compass canvas').getContext('2d');
   // hotbar: pickaxe + 5
   for (let i = 0; i < 6; i++) {
     const d = document.createElement('div');
@@ -38,7 +40,7 @@ export function initHud(mapCanvas) {
 }
 
 const ICON = { ar: 'icon_ar', shotgun: 'icon_shotgun', smg: 'icon_smg', sniper: 'icon_sniper', pistol: 'icon_pistol', pickaxe: 'icon_pickaxe', bandage: 'icon_bandage', medkit: 'icon_medkit', shield: 'icon_shield' };
-export const iconUrl = (t) => `assets/${ICON[t] || 'icon_ammo'}.png`;
+export const iconUrl = (t) => asset(`${ICON[t] || 'icon_ammo'}.webp`);
 
 let centerT = 0;
 export function centerMsg(text, dur = 3) { els.center.innerHTML = text; els.center.classList.add('on'); centerT = dur; }
@@ -63,16 +65,16 @@ export function hurtFlash(fromPos) {
 }
 
 const proj = new THREE.Vector3();
-export function damageNumber(pos, amount, head, shield) {
+export function damageNumber(pos, amount, head, shield, cls = '') {
   const d = dmgPool.pop() || dmgActive.shift()?.el;
   if (!d) return;
   d.textContent = amount;
-  d.className = head ? 'h' : shield ? 's' : '';
+  d.className = cls || (head ? 'h' : shield ? 's' : '');
   d.style.display = 'block';
   dmgActive.push({ el: d, pos: pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.6, 0.3, 0)), t: 0.9 });
 }
 
-export function showBigMap(on) { setClass(els.bigmap, 'hidden', !on); }
+export function showBigMap(on) { setClass(els.bigmap, 'hidden', !on); if (on) drawMap(bigCtx, 720, 0, 0, 720 / WORLD_SIZE, true); }
 
 function fmtTime(s) { s = Math.max(0, Math.ceil(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
 
@@ -103,7 +105,12 @@ function drawMap(ctx, size, cx, cz, scale, full) {
     ctx.shadowColor = '#000'; ctx.shadowBlur = 4;
     for (const p of POIS) { const [x, y] = toS(p.x, p.z); ctx.fillText(p.name.toUpperCase(), x, y); }
     ctx.shadowBlur = 0;
-    if (G.bus && G.phase === 'bus') {
+    for (const c of G.chests) {
+      if (c.kind !== 'drop' || c.opened) continue;
+      const [x, y] = toS(c.x, c.z);
+      ctx.fillStyle = '#55aaff'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, 7, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    if (G.bus && G.bus.t < G.bus.dur) {
       const b = G.bus; const [x0, y0] = toS(b.sx, b.sz); const [x1, y1] = toS(b.ex, b.ez);
       ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 3; ctx.setLineDash([10, 6]); ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke(); ctx.setLineDash([]);
     }
@@ -116,6 +123,30 @@ function drawMap(ctx, size, cx, cz, scale, full) {
   ctx.fillStyle = '#ffd23f'; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
   ctx.beginPath(); ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(0, 3); ctx.lineTo(-6, 7); ctx.closePath(); ctx.fill(); ctx.stroke();
   ctx.restore();
+}
+
+// Heading strip: compass points plus the next safe zone and any live supply drop.
+const PTS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+function drawCompass(p, camYaw) {
+  // yaw 0 looks along +z, which is south on the map; +x is east
+  const head = (((180 - camYaw * 180 / Math.PI) % 360) + 360) % 360;
+  const s = G.storm, drop = G.chests.find((c) => c.kind === 'drop' && !c.opened);
+  const key = `${head.toFixed(1)}|${Math.round(p.pos.x)}|${Math.round(p.pos.z)}|${s.toX}|${!!drop}`;
+  if (key === cmpKey) return; cmpKey = key;
+  const ctx = cmpCtx, W = 840, k = W / 130;
+  const rel = (deg) => ((deg - head + 540) % 360) - 180;
+  const bearing = (x, z) => ((Math.atan2(x - p.pos.x, -(z - p.pos.z)) * 180 / Math.PI) + 360) % 360;
+  ctx.clearRect(0, 0, W, 60); ctx.textAlign = 'center'; ctx.shadowColor = 'rgba(0,0,0,0.8)'; ctx.shadowBlur = 5; ctx.fillStyle = '#fff';
+  for (let d = 0; d < 360; d += 15) {
+    const x = W / 2 + rel(d) * k;
+    if (x < 0 || x > W) continue;
+    if (d % 45 === 0) { ctx.font = `900 ${d % 90 ? 30 : 40}px Rubik, sans-serif`; ctx.fillText(PTS[d / 45], x, 34); }
+    else { ctx.font = '500 23px Rubik, sans-serif'; ctx.globalAlpha = 0.75; ctx.fillText(d, x, 31); ctx.globalAlpha = 1; }
+  }
+  const mark = (deg, col) => { const x = W / 2 + Math.max(-60, Math.min(60, rel(deg))) * k; ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(x, 42); ctx.lineTo(x + 10, 57); ctx.lineTo(x - 10, 57); ctx.fill(); };
+  if (Math.hypot(p.pos.x - s.toX, p.pos.z - s.toZ) > s.toR) mark(bearing(s.toX, s.toZ), '#d6a8ff');
+  if (drop) mark(bearing(drop.x, drop.z), '#55aaff');
+  ctx.shadowBlur = 0; ctx.fillStyle = '#ffd23f'; ctx.fillRect(W / 2 - 1.5, 0, 3, 9);
 }
 
 let slotKey = '';
@@ -132,7 +163,7 @@ export function updateHud(dt, view) {
   setStyle(els.hpBar, 'width', `${p.health}%`); setText(els.hpTxt, String(Math.ceil(p.health)));
 
   // hotbar
-  const key = p.active + '|' + p.slots.map((s) => s ? s.type + s.rarity + (s.count || '') + (s.kind === 'weapon' ? ':' + s.mag : '') : '-').join(',');
+  const key = !!view.building + '|' + p.active + '|' + p.slots.map((s) => s ? s.type + s.rarity + (s.count || '') + (s.kind === 'weapon' ? ':' + s.mag : '') : '-').join(',');
   if (key !== slotKey) {
     slotKey = key;
     const ch = els.hotbar.children;
@@ -153,6 +184,14 @@ export function updateHud(dt, view) {
   if (w && !w.melee) { setText(els.mag, String(it.mag)); setText(els.reserve, String(p.ammo[w.ammo])); }
   else if (it.kind === 'heal') { setText(els.mag, String(it.count)); setText(els.reserve, ''); }
   else { setText(els.mag, '∞'); setText(els.reserve, ''); }
+  const gun = w && !w.melee, dry = gun && it.mag <= 0 && p.ammo[w.ammo] <= 0;
+  setClass(els.ammo, 'low', !!gun && it.mag <= w.mag * 0.25);
+  setText(els.wname, gun ? `${RARITY_NAMES[it.rarity]} ${w.name}` : it.kind === 'heal' ? HEALS[it.type].name : '');
+  setStyle(els.wname, 'color', gun ? RARITY_COLORS[it.rarity] : '#fff');
+  const hint = !p.alive || p.mode !== 'ground' || view.building || view.progress ? '' : dry ? `Out of ${w.ammo} ammo` : gun && it.mag <= w.mag * 0.25 && w.mag > 1 ? 'Reload [R]' : '';
+  setText(els.ammohint, hint); setStyle(els.ammohint, 'display', hint ? 'block' : 'none');
+  setStyle(els.lockhint, 'display', view.needClick ? 'block' : 'none');
+  drawCompass(p, view.camYaw);
   const mc = els.mats.children;
   for (let i = 0; i < 3; i++) { setText(mc[i].lastElementChild, String(p.mats[MATS[i]])); setClass(mc[i], 'sel', p.matSel === i); }
 
@@ -191,7 +230,8 @@ export function updateHud(dt, view) {
   }
 
   // damage direction arcs
-  dirCtx.clearRect(0, 0, 300, 300);
+  if (dirDirty || hurtDirs.length) dirCtx.clearRect(0, 0, 300, 300);
+  dirDirty = hurtDirs.length > 0;
   for (let i = hurtDirs.length - 1; i >= 0; i--) {
     const h = hurtDirs[i];
     h.t -= dt;

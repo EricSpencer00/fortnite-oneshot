@@ -91,7 +91,7 @@ export function makeGrass(scene, quality) {
         float ang = r1 * 6.2831;
         vec3 p = position;
         p = vec3(p.x * cos(ang) - p.z * sin(ang), p.y, p.x * sin(ang) + p.z * cos(ang));
-        p *= vec3(1.25, 0.42 + r2 * 0.38, 1.25) * s;
+        p *= vec3(1.25, 0.32 + r2 * 0.3, 1.25) * s;
         // wind: big rolling gusts + small flutter, stronger at the tip
         float gust = sin(wxz.x * 0.08 + uTime * 1.3) * 0.5 + sin(wxz.y * 0.11 + uTime * 0.9) * 0.5;
         float flutter = sin(uTime * 4.0 + r3 * 20.0) * 0.12;

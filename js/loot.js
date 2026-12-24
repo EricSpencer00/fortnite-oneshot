@@ -1,13 +1,13 @@
 // Floor loot + chests.
 import * as THREE from 'three';
-import { LOOT_WEAPONS, LOOT_WEIGHTS, WEAPONS, RARITY_HEX, HEALS, AMMO_GIVE, MATS } from './config.js';
+import { LOOT_WEAPONS, LOOT_WEIGHTS, WEAPONS, RARITY_HEX, HEALS, AMMO_GIVE, MATS, RARITY_MULT } from './config.js';
 import { makeWeaponModel } from './character.js';
 import { G } from './state.js';
 import { terrainHeight } from './terrain.js';
 import { groundHeight, queryBox } from './physics.js';
 import { burst } from './fx.js';
 
-let ringGeo, ringMats, beamGeo, ammoGeo, matGeo;
+let ringGeo, ringMats, beamGeo, ammoGeo, matGeo, ammoMats, matMats;
 
 function init() {
   ringGeo = new THREE.RingGeometry(0.35, 0.6, 24); ringGeo.rotateX(-Math.PI / 2);
@@ -15,6 +15,8 @@ function init() {
   ringMats = RARITY_HEX.map((c) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.7, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
   ammoGeo = new THREE.BoxGeometry(0.35, 0.22, 0.25);
   matGeo = new THREE.BoxGeometry(0.5, 0.18, 0.3);
+  ammoMats = Object.fromEntries(Object.entries(AMMO_COL).map(([k, c]) => [k, new THREE.MeshLambertMaterial({ color: c })]));
+  matMats = Object.fromEntries(MATS.map((k, i) => [k, new THREE.MeshLambertMaterial({ color: MAT_COL[i] })]));
 }
 
 export function rollRarity(luck = 0) {
@@ -43,16 +45,16 @@ export function spawnLoot(item, x, y, z, toss = false) {
     model = makeWeaponModel(item.type, item.rarity || 0);
     model.scale.setScalar(item.kind === 'heal' ? 1.6 : 1.3);
     model.position.y = 0.55;
-    model.rotation.z = item.kind === 'weapon' ? 0 : 0;
+    model.traverse((o) => { o.castShadow = false; }); // dozens per town; a shadow each doubled their cost
     g.add(model);
     const rar = item.kind === 'weapon' ? item.rarity : 1;
     const ring = new THREE.Mesh(ringGeo, ringMats[rar]); ring.position.y = 0.05; g.add(ring);
     if (item.kind === 'weapon' && item.rarity >= 2) { const beam = new THREE.Mesh(beamGeo, ringMats[rar]); g.add(beam); }
   } else if (item.kind === 'ammo') {
-    model = new THREE.Mesh(ammoGeo, new THREE.MeshLambertMaterial({ color: AMMO_COL[item.type] }));
+    model = new THREE.Mesh(ammoGeo, ammoMats[item.type]);
     model.position.y = 0.2; g.add(model);
   } else {
-    model = new THREE.Mesh(matGeo, new THREE.MeshLambertMaterial({ color: MAT_COL[MATS.indexOf(item.type)] }));
+    model = new THREE.Mesh(matGeo, matMats[item.type]);
     model.position.y = 0.2; g.add(model);
   }
   // resting loot sits on whatever surface is under it (slopes, floors)
@@ -88,7 +90,7 @@ export function updateLoot(dt, time) {
       l.mesh.position.set(l.x, l.y, l.z);
     }
     const dx = l.x - px, dz = l.z - pz;
-    const near = dx * dx + dz * dz < 3600;
+    const near = dx * dx + dz * dz < (l.item.kind === 'ammo' || l.item.kind === 'mat' ? 900 : 3600);
     // if the floor under it was destroyed, let it fall again
     if (l.settled && ((l.chk = (l.chk || 0) - dt) <= 0)) {
       l.chk = 0.5 + Math.random() * 0.2;
@@ -109,6 +111,9 @@ export function nearestLoot(pos, maxD, filter) {
   }
   return best;
 }
+
+// seconds-of-fight value of a gun: what bots and auto-equip compare
+export const gunScore = (it) => ({ ar: 1, shotgun: 0.95, smg: 0.92, sniper: 0.8, pistol: 0.55 }[it.type] || 0) * RARITY_MULT[it.rarity || 0];
 
 export function seedFloorLoot() {
   for (const s of G.world.lootSpots) {
@@ -134,7 +139,13 @@ export function seedChests() {
     chestGeoLid = new THREE.BoxGeometry(1.2, 0.28, 0.75); chestGeoLid.translate(0, 0.14, 0.375);
     const tm = new THREE.MeshLambertMaterial({ map: G.tex.chest, emissive: 0x553300, emissiveIntensity: 0.4 });
     const side = new THREE.MeshLambertMaterial({ map: G.tex.wood, color: 0xcfa060, emissive: 0x553300, emissiveIntensity: 0.4 });
-    chestMats = [side, side, side, side, tm, side];
+    // two material groups (five plain sides, then the front) instead of BoxGeometry's six
+    for (const g of [chestGeoBase, chestGeoLid]) {
+      const ix = [...g.index.array];
+      g.setIndex([...ix.slice(0, 24), ...ix.slice(30, 36), ...ix.slice(24, 30)]);
+      g.clearGroups(); g.addGroup(0, 30, 0); g.addGroup(30, 6, 1);
+    }
+    chestMats = [side, tm];
   }
   for (const c of G.chests) G.scene.remove(c.mesh);
   G.chests.length = 0;
@@ -187,11 +198,13 @@ function openSpecial(c) {
 }
 
 export function updateChests(dt, time) {
+  const p = G.player.pos;
   for (const c of G.chests) {
+    if (c.lid) c.mesh.visible = (c.x - p.x) ** 2 + (c.z - p.z) ** 2 < 110 * 110;
     if (c.lid && c.opened && c.openT < 1) { c.openT = Math.min(1, c.openT + dt * 3); c.lid.rotation.x = -c.openT * 1.9; }
   }
   // pulse glow
-  if (chestMats) chestMats[4].emissiveIntensity = chestMats[0].emissiveIntensity = 0.35 + Math.sin(time * 4) * 0.2;
+  if (chestMats) chestMats[1].emissiveIntensity = chestMats[0].emissiveIntensity = 0.35 + Math.sin(time * 4) * 0.2;
 }
 
 export function nearestChest(pos, maxD) {

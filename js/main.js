@@ -1,32 +1,45 @@
 import * as THREE from 'three';
-import { BOT_COUNT, BOT_NAMES, PLAYER, WEAPONS, MATS, HALF } from './config.js';
+import { BOT_COUNT, BOT_NAMES, PLAYER, HEALS, WEAPONS, asset } from './config.js';
 import { G } from './state.js';
 import { buildTerrainMesh, renderMapImage, terrainHeight, buildHeightField } from './terrain.js';
 import { makeGrass, makeWater, addSway, initEnv, updateEnv, setGrassBlockers } from './env.js';
 import { buildWorld, restoreNodes } from './world.js';
 import { moveActor, rayWorld } from './physics.js';
 import { Actor } from './actor.js';
-import { Bot } from './bot.js';
+import { Bot, hearShot } from './bot.js';
 import { SKINS } from './character.js';
 import { loadRobot } from './robot.js';
 import { xp, seedLlamas, spawnSupplyDrop, updateSpecials, updateConfetti, landingPuff, shieldBreakFx, bodyGoneFx, contrail } from './fun.js';
 import { fireWeapon } from './combat.js';
 import { initFx, updateFx, clearFx } from './fx.js';
-import { initAudio, sfx, setVolume } from './audio.js';
+import { initAudio, sfx, setVolume, pauseAudio } from './audio.js';
 import { computePlacement, canPlace, placeBuild, showGhost, updateBuilds, clearBuilds } from './build.js';
 import { initStormVisual, newStorm, updateStorm, inStorm, syncStormVisual, makeBusMesh, newBusPath, busPos } from './storm.js';
 import { seedFloorLoot, seedChests, updateLoot, updateChests, nearestLoot, nearestChest, openChest, removeLoot, spawnLoot, clearLoot, dropInventory } from './loot.js';
-import { initHud, updateHud, centerMsg, elimMsg, feed, clearFeed, hitMarker, hurtFlash, damageNumber, showBigMap, lootPrompt, showHud } from './hud.js';
+import { initHud, updateHud, centerMsg, elimMsg, feed, clearFeed, hitMarker, hurtFlash, damageNumber, showBigMap, lootPrompt, showHud, iconUrl } from './hud.js';
 
 const $ = (id) => document.getElementById(id);
 
 // ------------------------------------------------------------------ settings
 try { Object.assign(G.settings, JSON.parse(localStorage.getItem('osr-settings') || '{}')); } catch (e) { /* private mode */ }
+// a hand-edited or stale save must not break aiming
+for (const [k, lo, hi, def] of [['sens', 0.2, 3, 1], ['volume', 0, 1, 0.6], ['fov', 60, 110, 80]]) {
+  const v = Number(G.settings[k]); G.settings[k] = Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : def;
+}
+if (!['auto', 'low', 'medium', 'high'].includes(G.settings.quality)) G.settings.quality = 'auto';
+const career = { matches: 0, wins: 0, elims: 0, best: 0 };
+try { Object.assign(career, JSON.parse(localStorage.getItem('osr-career') || '{}')); } catch (e) { /* private mode */ }
+function showCareer() {
+  $('career').innerHTML = career.matches ? `<b>${career.wins}</b> ${career.wins === 1 ? 'win' : 'wins'} · best finish <b>#${career.best}</b> · <b>${career.elims}</b> elims in ${career.matches} ${career.matches === 1 ? 'match' : 'matches'}` : '';
+}
 function saveSettings() { try { localStorage.setItem('osr-settings', JSON.stringify(G.settings)); } catch (e) { /* ignore */ } }
 
 // ------------------------------------------------------------------ renderer
 const canvas = $('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }); }
+catch (e) { $('loading').textContent = 'This game needs WebGL 2. Turn on hardware acceleration in your browser, then reload.'; $('loading').classList.add('error'); throw e; }
+canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); if (G.phase === 'play' || G.phase === 'bus') pause(true); });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 G.renderer = renderer;
@@ -47,6 +60,7 @@ sun.shadow.camera.near = 10; sun.shadow.camera.far = 320;
 sun.shadow.bias = -0.0008; sun.shadow.normalBias = 0.6;
 scene.add(sun, sun.target);
 
+let needsDraw = true, drawing = true; // drawing=false lets tests tick without rasterising
 let dpr = 1, quality = 'medium', grassMesh = null;
 function applyQuality() {
   const q = G.settings.quality;
@@ -65,6 +79,7 @@ function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
+  needsDraw = true;
 }
 addEventListener('resize', resize);
 
@@ -78,7 +93,7 @@ function fallbackTex(color) {
 }
 function loadTex(name, fallback, repeat = true) {
   return new Promise((res) => {
-    loader.load(`assets/${name}.jpg`, (t) => {
+    loader.load(asset(`${name}.webp`), (t) => {
       t.colorSpace = THREE.SRGBColorSpace;
       if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = aniso; }
       res(t);
@@ -89,8 +104,13 @@ function loadTex(name, fallback, repeat = true) {
 async function loadAssets() {
   const names = { grass: '#5cb83a', sand: '#e8d49a', rock: '#8a8a8a', wood: '#a0703c', brick: '#b5523b', metal: '#b8c2cc', roof: '#b4553a', leaves: '#3f9a35', bark: '#6b4423', chest: '#c48a2c', dirt: '#8b6a45' };
   const tex = {};
-  await Promise.all(Object.entries(names).map(async ([k, c]) => { tex[k] = await loadTex(k, c); }));
-  const sky = await loadTex('sky', '#8cc8f0', false);
+  const total = Object.keys(names).length + 2; let done = 0;
+  const step = (v) => { $('loadbar').style.width = `${Math.round(++done / total * 90)}%`; return v; };
+  const robot = loadRobot(asset('robot.glb')).catch((e) => console.warn('robot model failed, using blocky characters', e)).then(step);
+  const skyP = loadTex('sky', '#8cc8f0', false).then(step);
+  await Promise.all(Object.entries(names).map(async ([k, c]) => { tex[k] = step(await loadTex(k, c)); }));
+  const sky = await skyP;
+  await robot;
   if (sky.image && sky.image.width > 8) {
     sky.mapping = THREE.EquirectangularReflectionMapping;
     scene.background = sky;
@@ -112,7 +132,7 @@ function makeMats(tex) {
   return {
     brick: L({ map: tex.brick }), wood: L({ map: tex.wood }), roof: L({ map: tex.roof }),
     floor: L({ map: tex.wood, color: 0xc9a27a }), trim: L({ color: 0xf2efe6 }),
-    bark: L({ map: tex.bark }), leaves: L({ map: tex.leaves, flatShading: true }), rock: L({ map: tex.rock, flatShading: true }),
+    crate: L({ map: tex.wood, color: 0xd9a566 }), bark: L({ map: tex.bark }), leaves: L({ map: tex.leaves, flatShading: true }), rock: L({ map: tex.rock, flatShading: true }),
     bush: L({ map: tex.leaves, color: 0xb8e09a, flatShading: true }),
     glass: L({ color: 0x9fd6ff, transparent: true, opacity: 0.6 }), tire: L({ color: 0x222222 }),
     build_wood: L({ map: tex.wood }), build_stone: L({ map: tex.brick, color: 0xd8d8d8 }), build_metal: L({ map: tex.metal }),
@@ -133,10 +153,11 @@ const keys = new Set();
 const mouse = { l: false, r: false, dx: 0, dy: 0, lPressed: false, wheel: 0, ctrlAim: false };
 let locked = false;
 addEventListener('keydown', (e) => {
-  if (e.repeat) return;
+  if (e.repeat || e.metaKey) return; // ⌘ shortcuts swallow keyup and would leave keys stuck down
+  if (e.code === 'Space' && !keys.has('Space')) jumpT = PLAYER.jumpBuffer;
   keys.add(e.code);
   onKey(e.code);
-  if (['Space', 'Tab', 'KeyQ'].includes(e.code) && G.phase !== 'menu') e.preventDefault();
+  if (['Space', 'Tab', 'KeyQ', 'Slash', 'Quote'].includes(e.code) && ['play', 'bus'].includes(G.phase)) e.preventDefault();
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
 addEventListener('blur', () => { keys.clear(); mouse.l = mouse.r = false; });
@@ -149,7 +170,7 @@ canvas.addEventListener('mousedown', (e) => {
   if (!locked) { lockPointer(); return; }
   // Magic Mouse without "Secondary click" enabled: Ctrl+click acts as right click
   if (e.button === 0 && e.ctrlKey) { mouse.ctrlAim = true; setAim(true); return; }
-  if (e.button === 0) { mouse.l = true; mouse.lPressed = true; }
+  if (e.button === 0) { mouse.l = true; mouse.lPressed = true; clickT = 0.16; }
   if (e.button === 2) setAim(true);
 });
 addEventListener('mouseup', (e) => {
@@ -165,7 +186,7 @@ addEventListener('mousemove', (e) => { if (locked) { mouse.dx += e.movementX; mo
 const wheelState = { acc: 0, lastEvt: 0, lastStep: 0, spent: false };
 addEventListener('wheel', (e) => {
   if (!locked) return;
-  const now = performance.now();
+  const now = e.timeStamp; // when it happened, not when a busy frame got round to it
   let d = e.deltaMode === 1 ? e.deltaY * 40 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
   if (G.settings.invertScroll) d = -d;
   // line/page deltas (Firefox wheels) or big pixel jumps (Chrome/Windows wheels) = a physical notch
@@ -184,16 +205,17 @@ addEventListener('wheel', (e) => {
 }, { passive: true });
 document.addEventListener('pointerlockchange', () => {
   locked = document.pointerLockElement === canvas;
+  view.needClick = false;
   if (!locked && (G.phase === 'play' || G.phase === 'bus')) pause(true);
 });
 
 // ------------------------------------------------------------------ player view state
 const view = { building: null, prompt: null, progress: null, spread: 0, scoped: false, inStorm: false, camYaw: 0, hideCross: false };
 const cam = { yaw: 0, pitch: -0.1, dist: 4, fov: G.settings.fov, shake: 0 };
+let jumpT = 0, coyoteT = 0, clickT = 0, recoilP = 0, eyeY = 0, humT = 0;
 let bloom = 0, lastPlaced = '', mapOpen = false, buildCd = 0, stepAcc = 0, lastKillT = -99, combo = 0;
 
 function onKey(code) {
-  if (code === 'Escape' && G.phase === 'paused') { /* browser handles unlock */ }
   if (G.phase !== 'play' && G.phase !== 'bus') return;
   const p = G.player;
   if (code === 'KeyM' || code === 'Tab') { mapOpen = !mapOpen; showBigMap(mapOpen); return; }
@@ -218,6 +240,7 @@ function toggleBuild(piece) {
   sfx.click();
 }
 
+const needsKey = (l) => l.settled && (l.item.kind === 'weapon' || l.item.kind === 'heal'); // ammo and mats are collected by walking
 function interact(p) {
   const c = nearestChest(p.pos, 2.8);
   if (c) {
@@ -227,13 +250,14 @@ function interact(p) {
     else { sfx.chest(); xp('Chest', 10); }
     return;
   }
-  const l = nearestLoot(p.pos, 2.6, (l) => l.settled);
+  const l = nearestLoot(p.pos, 2.6, needsKey);
   if (!l) return;
   pickup(p, l);
 }
 function pickup(p, l) {
-  const it = l.item;
+  const it = l.item, before = it.count;
   if (p.give(it)) { removeLoot(l); sfx.pickup(); if (p.active < 0 && it.kind === 'weapon' && !view.building) { const i = p.slots.findIndex((s) => s && s.type === it.type && s.rarity === it.rarity); if (i >= 0) p.equip(i); } return; }
+  if (it.kind === 'heal' && it.count < before) { sfx.pickup(); return; } // topped up a stack; the rest stays on the ground
   // full: swap with the active slot (or slot 0 if holding pickaxe)
   const idx = p.active >= 0 ? p.active : 0;
   const old = p.slots[idx];
@@ -263,6 +287,9 @@ function updatePlayer(dt) {
   const sens = 0.0022 * G.settings.sens * (mouse.r && p.weapon && !p.weapon.melee ? p.weapon.zoom ** 0.6 : 1);
   cam.yaw -= mouse.dx * sens; cam.pitch -= mouse.dy * sens;
   mouse.dx = mouse.dy = 0;
+  jumpT -= dt; clickT -= dt;
+  // the kick from firing settles back once you let go
+  if (recoilP > 0 && !mouse.l) { const r = Math.min(recoilP, recoilP * dt * 9 + dt * 0.01); recoilP -= r; cam.pitch -= r * 0.6; }
   cam.pitch = Math.max(-1.45, Math.min(1.45, cam.pitch));
   if (mouse.wheel && p.alive && p.mode === 'ground') {
     if (view.building) {
@@ -315,15 +342,18 @@ function updatePlayer(dt) {
 
   // ---- ground
   const ads = mouse.r && !view.building && p.weapon && !p.weapon.melee && p.reloadT <= 0;
-  const sprint = keys.has('ShiftLeft') && iz > 0 && !ads && p.healT <= 0;
+  const sprint = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && iz > 0 && !ads && p.healT <= 0;
   let speed = sprint ? PLAYER.sprint : PLAYER.walk;
   if (ads) speed *= PLAYER.adsMul;
   if (p.healT > 0) speed *= 0.45;
   const accel = p.onGround ? 14 : 3;
   p.vel.x += (tmp.x * speed - p.vel.x) * Math.min(1, dt * accel);
   p.vel.z += (tmp.z * speed - p.vel.z) * Math.min(1, dt * accel);
-  if (keys.has('Space') && p.onGround) { p.vel.y = PLAYER.jump; p.onGround = false; sfx.jump(); }
-  if (p.pos.y < 0.3) { p.vel.x *= 0.92; p.vel.z *= 0.92; } // wading
+  view.sprinting = sprint;
+  // forgiving jumps: a press just before landing or just after leaving a ledge still counts
+  coyoteT = p.onGround ? PLAYER.coyote : coyoteT - dt;
+  if ((keys.has('Space') || jumpT > 0) && coyoteT > 0 && p.vel.y <= 0.01) { p.vel.y = PLAYER.jump; p.onGround = false; jumpT = coyoteT = 0; sfx.jump(); }
+  if (p.pos.y < 0.3) { const k = Math.exp(-5 * dt); p.vel.x *= k; p.vel.z *= k; } // wading
   // any action cancels an emote
   if (p.emote && (ix || iz || mouse.l || keys.has('Space') || mouse.r)) p.emote = false;
   const wasAir = !p.onGround;
@@ -339,14 +369,21 @@ function updatePlayer(dt) {
   for (const l of G.loot) {
     if (!l.settled || (l.item.kind !== 'ammo' && l.item.kind !== 'mat')) continue;
     const dx = l.x - p.pos.x, dz = l.z - p.pos.z, dy = l.y - p.pos.y;
-    if (dx * dx + dz * dz < 2.2 && Math.abs(dy) < 1.5) { p.give(l.item); removeLoot(l); sfx.pickup(); break; }
+    if (dx * dx + dz * dz < 4 && Math.abs(dy) < 1.5) { p.give(l.item); removeLoot(l); sfx.pickup(); break; }
+  }
+
+  // chests hum when you're close
+  if ((humT -= dt) <= 0) {
+    humT = 0.9;
+    const c = nearestChest(p.pos, 13);
+    if (c) sfx.chestHum(1 - c.mesh.position.distanceTo(p.pos) / 16, panOf(c.mesh.position));
   }
 
   // prompts
   const ch = nearestChest(p.pos, 2.8);
   if (ch) view.prompt = ch.kind === 'llama' ? { html: '<kbd>E</kbd>Smash Loot Llama', color: '#b35cf0' } : ch.kind === 'drop' ? { html: '<kbd>E</kbd>Open Supply Drop', color: '#55aaff' } : { html: '<kbd>E</kbd>Open chest', color: '#ffd23f' };
   else {
-    const l = nearestLoot(p.pos, 2.6, (l) => l.settled);
+    const l = nearestLoot(p.pos, 2.6, needsKey);
     if (l) view.prompt = lootPrompt(l);
   }
 
@@ -368,14 +405,16 @@ function updatePlayer(dt) {
   const it = p.item, w = p.weapon;
   if (it.kind === 'heal') {
     if (mouse.lPressed && p.healT <= 0) { if (p.startHeal()) sfx.heal(); }
-    if (p.healT > 0) { const tot = { bandage: 3, medkit: 7, shield: 4 }[it.type]; view.progress = { k: 1 - p.healT / tot, label: 'Using ' + it.type }; }
+    if (p.healT > 0) { const tot = HEALS[it.type].time; view.progress = { k: 1 - p.healT / tot, label: `Using ${HEALS[it.type].name}` }; }
   } else if (w) {
     if (p.reloadT > 0) view.progress = { k: 1 - p.reloadT / w.reload, label: 'Reloading' };
-    const want = w.auto ? mouse.l : mouse.lPressed;
+    // remember a click made slightly too early (pump, bolt, weapon swap)
+    const want = w.auto ? mouse.l : mouse.lPressed || clickT > 0;
     if (want && p.fireCd <= 0 && p.reloadT <= 0 && p.equipT <= 0) {
       if (!w.melee && it.mag <= 0) { if (!p.startReload()) { if (mouse.lPressed) sfx.click(); } else sfx.reload(); }
       else {
-        p.fireCd = w.rate;
+        clickT = 0;
+        p.fireCd = w.rate + (p.fireCd > -dt ? p.fireCd : 0); // carry the remainder: same fire rate at 30 and 144 fps
         camFwd.set(Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch));
         const moveK = Math.hypot(p.vel.x, p.vel.z) / PLAYER.sprint;
         let spread = (ads ? w.adsSpread : w.spread) * (1 + moveK * 0.8) * (p.onGround ? 1 : 1.8) + bloom;
@@ -386,28 +425,33 @@ function updatePlayer(dt) {
         const skip = Math.max(0, tmp.subVectors(chest, o).dot(camFwd));
         tmp2.copy(o).addScaledVector(camFwd, skip);
         muzzle.copy(chest).addScaledVector(fwd, 0.7).addScaledVector(rightV, 0.28); muzzle.y += 0.25;
-        let res;
         if (w.melee) {
           // swing from the body toward whatever the crosshair is on (camera ray is offset by the shoulder)
           const hit = rayWorld(tmp2.x, tmp2.y, tmp2.z, camFwd.x, camFwd.y, camFwd.z, 4);
-          const aim = tmp.copy(tmp2).addScaledVector(camFwd, hit ? hit.t : 2.5);
+          const aim = tmp.copy(tmp2).addScaledVector(camFwd, hit ? hit.t + 0.15 : 2.5) /* a little past the surface, or a swing level with a flat top just skims it */;
           const swingDir = aim.sub(chest).normalize();
-          res = fireWeapon(p, chest.clone(), swingDir, muzzle, 0);
-        } else res = fireWeapon(p, tmp2, camFwd, muzzle, spread, p.eye);
+          fireWeapon(p, chest.clone(), swingDir, muzzle, 0);
+        } else fireWeapon(p, tmp2, camFwd, muzzle, spread, p.eye);
         if (!w.melee) {
           bloom = Math.min(w.spread * 1.6, bloom + w.spread * 0.18);
-          cam.pitch += w.recoil * (ads ? 0.6 : 1) * (0.8 + Math.random() * 0.4);
+          const kick = w.recoil * (ads ? 0.6 : 1) * (0.8 + Math.random() * 0.4);
+          cam.pitch += kick; recoilP = Math.min(0.12, recoilP + kick);
           cam.yaw += (Math.random() - 0.5) * w.recoil * 0.6;
           cam.shake = Math.min(0.4, cam.shake + w.recoil * 6);
           if (it.mag <= 0 && p.ammo[w.ammo] > 0) setTimeout(() => { if (p.item === it && it.mag <= 0) p.startReload(); }, 250);
         }
-        if (res.killed) { /* handled by onElim */ }
       }
     }
   }
   bloom = Math.max(0, bloom - dt * (w ? w.spread * 2.5 : 0.1));
   const moveK = Math.hypot(p.vel.x, p.vel.z) / PLAYER.sprint;
   view.spread = w && !w.melee ? (ads ? w.adsSpread : w.spread) * (1 + moveK * 0.8) * (p.onGround ? 1 : 1.8) + bloom : 0;
+}
+
+// -1..1 stereo position of a world point
+function panOf(v) {
+  const dx = v.x - camera.position.x, dz = v.z - camera.position.z, d = Math.hypot(dx, dz) || 1;
+  return (-Math.cos(cam.yaw) * dx + Math.sin(cam.yaw) * dz) / d * 0.8;
 }
 
 function scopedNow() {
@@ -430,12 +474,15 @@ function updateCamera(dt) {
   }
   else if (p.emote) { dist = 5; side = 0; up = 0.3; }
   else if (mouse.r && w && !w.melee && !view.building && p.reloadT <= 0) { dist = w.scope ? 0.5 : 1.7; side = w.scope ? 0 : 1.05; up = w.scope ? 0.35 : 0.2; targetFov = G.settings.fov * w.zoom; }
-  if (keys.has('ShiftLeft') && p.mode === 'ground' && !mouse.r) targetFov += 6;
+  if (view.sprinting && p.mode === 'ground' && p.alive && Math.hypot(p.vel.x, p.vel.z) > PLAYER.walk) targetFov += 6;
   cam.dist += (dist - cam.dist) * Math.min(1, dt * 12);
   cam.fov += (targetFov - cam.fov) * Math.min(1, dt * 14);
   if (Math.abs(camera.fov - cam.fov) > 0.01) { camera.fov = cam.fov; camera.updateProjectionMatrix(); }
 
-  pivot.copy(p.pos); pivot.y += p.mode === 'bus' ? 2 : 1.55;
+  // glide over steps and kerbs instead of snapping the view up them
+  if (p.mode !== 'ground' || Math.abs(p.pos.y - eyeY) > 1.2 || !p.onGround) eyeY = p.pos.y;
+  else eyeY += (p.pos.y - eyeY) * Math.min(1, dt * 18);
+  pivot.set(p.pos.x, eyeY + (p.mode === 'bus' ? 2 : 1.55), p.pos.z);
   camFwd.set(Math.sin(cam.yaw) * Math.cos(cam.pitch), Math.sin(cam.pitch), Math.cos(cam.yaw) * Math.cos(cam.pitch));
   rightV.set(-Math.cos(cam.yaw), 0, Math.sin(cam.yaw));
   // shoulder point, then pull back along view — both collision checked
@@ -472,7 +519,7 @@ function updateCamera(dt) {
 // ------------------------------------------------------------------ match flow
 let bots = [];
 let busMesh = null;
-let stormTick = 0;
+let stormTick = 0, endTimer = 0;
 
 function startMatch() {
   initAudio();
@@ -481,6 +528,7 @@ function startMatch() {
   clearLoot(); clearBuilds(); clearFx(); clearFeed();
   restoreNodes(G.world);
   seedChests(); seedFloorLoot(); seedLlamas(3);
+  clearTimeout(endTimer); jumpT = clickT = recoilP = 0; mouse.l = mouse.r = false; pauseAudio(false);
   G.stats.damage = 0; G.stats.xp = 0; G.won = false; combo = 0; lastKillT = -99;
   const xf = $('xpfeed'); if (xf) xf.innerHTML = '';
   G.storm = newStorm();
@@ -502,13 +550,22 @@ function startMatch() {
 }
 
 function pause(on) {
-  if (on) { G.prevPhase = G.phase; G.phase = 'paused'; $('pause').classList.remove('hidden'); }
-  else { G.phase = G.prevPhase || 'play'; $('pause').classList.add('hidden'); lockPointer(); }
+  if (on) {
+    if (G.phase === 'paused') return;
+    G.prevPhase = G.phase; G.phase = 'paused';
+    $('pause-settings').append($('settings')); $('pause').classList.remove('hidden');
+  } else {
+    G.phase = G.prevPhase || 'play'; $('pause').classList.add('hidden'); lockPointer();
+    // Chrome refuses to re-lock within ~1 s of Esc: tell the player to click instead of leaving them stuck
+    setTimeout(() => { view.needClick = !locked && (G.phase === 'play' || G.phase === 'bus'); }, 250);
+  }
+  pauseAudio(on);
 }
 
 function endMatch(win, killer) {
   const p = G.player;
   G.phase = 'end';
+  mouse.l = mouse.r = false; view.building = null; showGhost(null); if (mapOpen) showBigMap(mapOpen = false);
   if (document.pointerLockElement) document.exitPointerLock();
   const place = win ? 1 : G.alive + 1;
   if (win) { G.won = true; p.emote = true; p.vel.set(0, 0, 0); xp('Victory Royale!', 300); centerMsg('<span style="color:#ffd23f;font-size:56px">#1 VICTORY ROYALE</span>', 3.5); }
@@ -516,11 +573,14 @@ function endMatch(win, killer) {
   $('end').classList.toggle('win', win);
   $('end-place').textContent = '#' + place;
   $('end-title').textContent = win ? 'VICTORY ROYALE' : place <= 5 ? 'SO CLOSE!' : 'ELIMINATED';
-  $('end-sub').textContent = win ? 'You outlasted everyone on the island.' : killer ? `Eliminated by ${killer}` : 'The storm got you.';
+  $('end-sub').textContent = win ? 'You outlasted everyone on the island.' : killer ? `Eliminated by ${killer.name}${WEAPONS[p.killedWith] ? ` with ${WEAPONS[p.killedWith].name}` : ''} — they had ${Math.ceil(killer.health + killer.shield)} HP left` : 'The storm got you.';
   $('end-stats').innerHTML = `<div><b>${p.kills}</b>Elims</div><div><b>${Math.round(G.stats.damage)}</b>Damage</div><div><b>${fmt(G.time)}</b>Survived</div><div class="xp"><b>${G.stats.xp}</b>XP earned</div>`;
   if (win) sfx.victory();
+  career.matches++; career.elims += p.kills; if (win) career.wins++;
+  career.best = career.best ? Math.min(career.best, place) : place;
+  try { localStorage.setItem('osr-career', JSON.stringify(career)); } catch (e) { /* private mode */ }
   // let the victory dance play before the results card
-  setTimeout(() => { if (G.phase === 'end') $('end').classList.remove('hidden'); }, win ? 4200 : 1600);
+  endTimer = setTimeout(() => { if (G.phase === 'end') $('end').classList.remove('hidden'); }, win ? 4200 : 1600);
 }
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -528,16 +588,17 @@ G.onElim = (victim, attacker, opts) => {
   G.alive--;
   victim.place = G.alive + 1;
   dropInventory(victim);
-  const how = opts && opts.storm ? 'was lost in the storm' : attacker ? `eliminated by <b>${attacker.name}</b>` : 'fell';
+  const how = opts && opts.storm ? `${victim.isPlayer ? 'were' : 'was'} lost in the storm` : attacker ? `eliminated by <b>${attacker.name}</b>` : 'fell';
   const isYou = victim.isPlayer || (attacker && attacker.isPlayer);
-  feed(`${victim.isPlayer ? 'You' : victim.name} ${how}${opts && opts.head ? ' (headshot)' : ''}`, isYou);
+  const icon = attacker && WEAPONS[opts && opts.weapon] ? `<img src="${iconUrl(opts.weapon)}" alt="">` : '';
+  feed(attacker && icon ? `<b>${attacker.name}</b>${icon}${victim.name}${opts.head ? ' <i>headshot</i>' : ''}` : `${victim.name} ${how}`, isYou);
   if (attacker && attacker.isPlayer && !victim.isPlayer) {
     combo = G.time - lastKillT < 6 ? combo + 1 : 1; lastKillT = G.time;
-    elimMsg(victim.name + (combo > 1 ? ` <span class="combo">${['', '', 'DOUBLE', 'TRIPLE', 'QUAD'][Math.min(combo, 4)] || combo + 'x'} ELIM!</span>` : ''));
+    elimMsg(victim.name + (combo > 1 ? ` <span class="combo">${['', '', 'DOUBLE', 'TRIPLE', 'QUAD'][combo] || combo + '×'} ELIM!</span>` : ''));
     sfx.elim(); xp('Elimination', 50); if (opts && opts.head) xp('Headshot', 25); if (combo > 1) xp('Elim streak', 25 * combo);
   }
-  if (attacker && !attacker.isPlayer && attacker.alive && Math.random() < 0.6) attacker.emoteT = 2.2;
-  if (victim.isPlayer) { endMatch(false, attacker && attacker !== victim ? attacker.name : null); return; }
+  if (attacker && !attacker.isPlayer && attacker.alive && !attacker.target?.alive && Math.random() < 0.4) attacker.emoteT = 1.8;
+  if (victim.isPlayer) { endMatch(false, attacker && attacker !== victim ? attacker : null); return; }
   if (G.alive <= 1 && G.player.alive) endMatch(true);
 };
 G.onHitConfirm = (pos, dmg, head, shield) => {
@@ -546,7 +607,12 @@ G.onHitConfirm = (pos, dmg, head, shield) => {
   head ? sfx.head() : shield ? sfx.shieldHit() : sfx.hit();
   G.stats.damage += dmg;
 };
-G.onHarvest = () => {};
+G.onHarvest = (mat, n, at) => damageNumber(at, `+${n}`, false, false, 'mat');
+G.onShot = hearShot;
+G.onBotStep = (b) => {
+  const d = b.pos.distanceTo(G.player.pos);
+  if (d < 20 && G.player.mode === 'ground') sfx.stepNear(1 - d / 20, panOf(b.pos));
+};
 G.onBodyGone = (a) => { if (a.pos.distanceTo(G.player.pos) < 150) bodyGoneFx(a); };
 G.onShieldBreak = (victim, shooter) => {
   if (victim.pos.distanceTo(G.player.pos) > 120) return;
@@ -654,15 +720,11 @@ function tick(dt, now) {
     updateHud(dt, view);
     mouse.lPressed = false;
     autoQuality(dt);
-  } else if (G.phase === 'menu') {
-    // slow orbit for the menu backdrop
-    const t = now / 1000 * 0.05;
-    camera.position.set(Math.cos(t) * 200, 90, Math.sin(t) * 200);
-    camera.lookAt(0, 10, 0);
-    if (G.storm) syncStormVisual(G.storm, now / 1000);
-  }
-  renderer.render(scene, camera);
+  } else if (!needsDraw) return; // the menu covers the canvas and the pause screen is a still: don't burn the GPU
+  needsDraw = G.phase === 'play' || G.phase === 'bus' || G.phase === 'end';
+  if (drawing) renderer.render(scene, camera);
 }
+
 
 function autoQuality(dt) {
   if (G.settings.quality !== 'auto' || G.phase !== 'play') return;
@@ -674,6 +736,7 @@ function autoQuality(dt) {
   if (fps < 48 && dpr > 0.6) {
     if (dpr > 1) dpr = Math.max(1, dpr - 0.25);
     else if (renderer.shadowMap.enabled) { renderer.shadowMap.enabled = false; sun.castShadow = false; scene.traverse((o) => { if (o.material && !Array.isArray(o.material)) o.material.needsUpdate = true; }); }
+    else if (grassMesh && grassMesh.visible) grassMesh.visible = false;
     else dpr = Math.max(0.6, dpr - 0.15);
     renderer.setPixelRatio(dpr); resize();
   }
@@ -697,9 +760,7 @@ async function boot() {
   initFx(scene);
   initStormVisual(scene);
   busMesh = makeBusMesh(scene, G.mats);
-  initHud(renderMapImage(512));
-
-  try { await loadRobot('assets/robot.glb'); } catch (e) { console.warn('robot model failed, using blocky characters', e); }
+  initHud(renderMapImage(768, G.world));
   G.player = makePlayer();
   G.actors.push(G.player);
   const names = [...BOT_NAMES].sort(() => Math.random() - 0.5);
@@ -713,7 +774,7 @@ async function boot() {
   // warm up shaders so the first frame of the match doesn't hitch
   renderer.compile(scene, camera);
 
-  $('loading').textContent = '';
+  $('loadbar').style.width = '100%'; $('loading').classList.add('hidden'); showCareer();
   $('play').disabled = false;
   requestAnimationFrame(frame);
 }
@@ -730,8 +791,12 @@ $('again').onclick = startMatch;
 $('resume').onclick = () => pause(false);
 $('quit').onclick = $('tomenu').onclick = () => {
   G.phase = 'menu'; showHud(false); showGhost(null);
+  clearTimeout(endTimer); pauseAudio(true); showCareer(); $('menu-settings').append($('settings'));
   $('pause').classList.add('hidden'); $('end').classList.add('hidden'); $('menu').classList.remove('hidden');
 };
+$('fov').value = G.settings.fov; $('fovv').textContent = G.settings.fov + '°';
+$('fov').oninput = (e) => { G.settings.fov = +e.target.value; $('fovv').textContent = G.settings.fov + '°'; saveSettings(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden && (G.phase === 'play' || G.phase === 'bus')) pause(true); });
 $('aimmode').value = G.settings.aimToggle ? 'toggle' : 'hold';
 $('rawinput').checked = G.settings.rawInput !== false;
 $('invscroll').checked = !!G.settings.invertScroll;
@@ -745,10 +810,10 @@ $('vol').oninput = (e) => { G.settings.volume = +e.target.value; saveSettings();
 // debug/test hook
 window.__osr = {
   G, startMatch, keys, mouse, cam, view,
-  setLocked(v) { locked = v; }, // tests: pretend the pointer is locked
+  setLocked(v) { locked = v; }, setDrawing(v) { drawing = v; }, pause, // tests: pretend the pointer is locked
   // fast-forward the simulation (testing aid)
   tick(n = 1) { for (let i = 0; i < n; i++) { simNow += 33; tick(1 / 30, simNow); } },
   sim(seconds, step = 1 / 30) { const t0 = performance.now(); for (let t = 0; t < seconds && (G.phase === 'play' || G.phase === 'bus'); t += step) updateMatch(step); return performance.now() - t0; },
 };
 
-boot().catch((e) => { console.error(e); $('loading').textContent = 'Failed to load: ' + e.message; });
+boot().catch((e) => { console.error(e); $('loading').textContent = 'Failed to load: ' + e.message + '. Reload to try again.'; $('loading').classList.add('error'); });

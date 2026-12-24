@@ -1,6 +1,6 @@
 // In-browser QA suite. Open the game, then in the console: await import('./tests/qa.js'); then read window.__qa
 (async () => {
-const o=__osr, G=o.G, R=[]; const errs=[]; addEventListener('error',e=>errs.push(e.message));
+const o=__osr; o.setDrawing(false); const G=o.G, R=[]; const errs=[]; addEventListener('error',e=>errs.push(e.message));
 // automation can't hold pointer lock; don't let lock-loss pause the run
 document.addEventListener('pointerlockchange', e => e.stopImmediatePropagation(), true);
 const ok=(name,cond,info='')=>R.push((cond?'PASS ':'FAIL ')+name+(info?' — '+info:''));
@@ -9,7 +9,7 @@ const click=()=>{o.mouse.l=true;o.mouse.lPressed=true;o.tick(1);o.mouse.l=false;
 const m = await import('../js/physics.js'); const L = await import('../js/loot.js');
 const settle=()=>{ let i=0; do { o.tick(5); i++; } while(!P.onGround && i<100); o.tick(3); };
 const openSpot=()=>{ for(let x=-60;x<60;x+=4) for(let z=-60;z<60;z+=4) if(m.queryBox(x-8,z-8,x+8,z+16).length===0) return [x,z]; };
-const aimAt=(v)=>{ for(let i=0;i<4;i++){ const c=G.camera.position; o.cam.yaw=Math.atan2(v.x-c.x, v.z-c.z); o.cam.pitch=Math.atan2(v.y-c.y, Math.hypot(v.x-c.x, v.z-c.z)); o.tick(1);} };
+const aimAt=(v)=>{ for(let i=0;i<14;i++){ const c=G.camera.position; o.cam.yaw=Math.atan2(v.x-c.x, v.z-c.z); o.cam.pitch=Math.atan2(v.y-c.y, Math.hypot(v.x-c.x, v.z-c.z)); o.tick(1);} };
 const P=G.player;
 
 o.startMatch();
@@ -90,10 +90,10 @@ document.getElementById('quit').click(); ok('quit to menu', G.phase==='menu' && 
 o.startMatch(); G.bots.forEach(b=>{b.alive=false;b.mode='dead';b.deadT=9;}); P.mode='ground'; P.noGravity=false; G.phase='play'; home();
 P.give({kind:'weapon',type:'ar',rarity:1,mag:30}); P.give({kind:'weapon',type:'smg',rarity:1,mag:30}); P.give({kind:'weapon',type:'pistol',rarity:1,mag:12});
 o.setLocked(true); key('Digit1'); o.tick(1);
-const wheel=(dy,mode=0)=>dispatchEvent(new WheelEvent('wheel',{deltaY:dy,deltaMode:mode}));
+const wheel=(dy,mode=0,at)=>{ const e=new WheelEvent('wheel',{deltaY:dy,deltaMode:mode}); if(at) Object.defineProperty(e,'timeStamp',{value:at}); dispatchEvent(e); };
 const wait=(ms)=>new Promise(r=>setTimeout(r,ms));
 // a Magic Mouse swipe: ~30 small momentum events over ~350 ms
-for(let i=0;i<30;i++){ wheel(Math.max(1, 14 - i*0.45)); await wait(12); } o.tick(1);
+{ const t0=performance.now(); for(let i=0;i<30;i++) wheel(Math.max(1, 14 - i*0.45), 0, t0+i*12); } await wait(400); o.tick(1);
 const afterSwipe=P.active;
 ok('magic mouse swipe = one slot', afterSwipe===0, 'active='+afterSwipe);
 await wait(250); key('Digit1'); o.tick(1);
@@ -123,13 +123,42 @@ let broke=false; const ob=G.onShieldBreak; G.onShieldBreak=(v,s)=>{broke=true; o
 hb.takeDamage(200, P, {}); for(let i=0;i<60;i++) o.tick(1);
 ok('dead robot plays death then vanishes', !hb.ch.root.visible && hb.deadT>=1.6);
 const killer=G.bots[4]; killer.resetBot('normal'); killer.alive=true; killer.mode='ground'; killer.pos.set(P.pos.x+20,P.pos.y,P.pos.z); const vict=G.bots[5]; vict.resetBot('normal'); vict.alive=true; vict.mode='ground'; vict.pos.set(P.pos.x+22,P.pos.y,P.pos.z);
-let danced=false; for(let k=0;k<6 && !danced;k++){ vict.alive=true; vict.health=100; vict.mode='ground'; vict.takeDamage(500, killer, {weapon:'ar'}); killer.lastHurtT=-99; o.tick(5); danced=killer.emote; }
+let danced=false; for(let k=0;k<20 && !danced;k++){ vict.alive=true; vict.health=100; vict.mode='ground'; killer.target=null; vict.takeDamage(500, killer, {weapon:'ar'}); killer.lastHurtT=-99; killer.target=null; o.tick(5); danced=killer.emote; }
 ok('bots dance after an elimination (sometimes)', danced);
 o.startMatch(); P.takeDamage=()=>0; o.sim(450); await wait(300);
 ok('victory: dance + confetti, results card waits', G.won && P.emote && document.getElementById('end').classList.contains('hidden'));
 o.tick(30); ok('victory dance animation', P.ch.current==='Dance', P.ch.current);
 await wait(4300); ok('results card shows XP', !document.getElementById('end').classList.contains('hidden') && /XP/.test(document.getElementById('end-stats').textContent), document.getElementById('end-stats').textContent);
 delete P.takeDamage;
+
+// ---- terrain, map content, feel, bot senses, menus
+const T = await import('../js/terrain.js');
+o.startMatch(); P.mode='ground'; P.noGravity=false; G.phase='play'; G.bots.forEach(b=>{b.alive=false;b.mode='dead';b.deadT=9;}); home();
+{ let worst=0; const mesh=G.scene.children.find(c=>c.isMesh && c.geometry.type==='PlaneGeometry' && c.geometry.attributes.position.count>1000), a=mesh.geometry.attributes.position; for(let i=0;i<a.count;i+=37) worst=Math.max(worst, Math.abs(a.getY(i)-T.terrainHeight(a.getX(i), a.getZ(i)))); ok('physics ground = visible ground', worst<0.01, 'max gap '+worst.toFixed(4)+'m'); }
+ok('every town has a landmark', G.world.landmarks.length===7);
+ok('roads do not run through houses', G.world.houses.every(h=>T.roadAt(h.x,h.z)<0.2));
+ok('loot spots and doorways are clear of crates and rocks', G.world.lootSpots.every(s=>G.world.clear(s.x,s.z,0.1)) && G.world.houses.every(h=>G.world.clear(h.doorOut.x,h.doorOut.z,0.2)));
+{ const c=G.world.nodes.find(n=>n.kind==='crate'); const w1=P.mats.wood; P.pos.set(c.x,c.y+3,c.z-1.6); P.vel.set(0,0,0); settle(); key('Digit1'); o.tick(10); aimAt({x:c.x,y:c.y+0.7,z:c.z}); o.mouse.l=true; o.tick(50); o.mouse.l=false; ok('crates break into wood', !c.alive && P.mats.wood>w1, 'wood +'+(P.mats.wood-w1)); }
+home(); { dispatchEvent(new KeyboardEvent('keydown',{code:'Space'})); dispatchEvent(new KeyboardEvent('keyup',{code:'Space'})); o.tick(1); ok('tapped jump is not lost between frames', !P.onGround && P.vel.y>5); settle(); }
+{ P.slots=[{kind:'weapon',type:'ar',rarity:0,mag:30},{kind:'heal',type:'bandage',count:13},{kind:'weapon',type:'smg',rarity:0,mag:35},{kind:'weapon',type:'pistol',rarity:0,mag:12},{kind:'weapon',type:'shotgun',rarity:0,mag:5}]; key('Digit2');
+  const l=L.spawnLoot({kind:'heal',type:'bandage',count:5},P.pos.x+0.5,P.pos.y,P.pos.z); key('KeyE'); ok('topping up a stack keeps your gun', P.slots[0].type==='ar' && P.slots[1].count===15 && l.item.count===3); L.removeLoot(l); }
+{ // same rate of fire whatever the frame rate
+  o.tick(15);  const shots=(dt)=>{ P.item.mag=30; P.ammo.medium=0; P.fireCd=0; o.mouse.l=true; for(let t=0;t<2;t+=dt) o.sim(dt,dt); o.mouse.l=false; return 30-P.item.mag; }; const a=shots(1/30), b=shots(1/120); ok('fire rate independent of frame rate', Math.abs(a-b)<=1, a+' vs '+b); }
+{ const b=G.bots[0], w=G.world.houses[0]; b.resetBot('hard'); b.alive=true; b.mode='ground'; b.slots[0]={kind:'weapon',type:'ar',rarity:2,mag:30}; b.active=0; b.pos.set(P.pos.x,P.pos.y,P.pos.z+20); b.vel.set(0,0,0);
+  b.target=P; b.losOk=false; b.lastSeen={x:b.pos.x+9,z:b.pos.z,t:G.time}; const cs=b.canSee; b.canSee=()=>false; b.decide(); ok('bots chase the last place they saw you, not you', b.goalKind==='chase' && Math.abs(b.goal.x-(b.lastSeen.x))<0.01); b.canSee=cs;
+  b.slots=[{kind:'weapon',type:'shotgun',rarity:1,mag:5},{kind:'weapon',type:'ar',rarity:1,mag:30},null,null,null]; b.active=0; b.reloadT=0; b.swapT=-9; b.pickGun(40); const far=b.item.type; b.swapT=-9; b.pickGun(4); ok('bots pick a gun for the range', far==='ar' && b.item.type==='shotgun', far+' far, '+b.item.type+' close');
+  b.target=null; b.heard=null; G.time=100; P.noiseT=-9; let heard=false; for(let i=0;i<40&&!heard;i++){ P.noiseT=-9; b.target=null; G.onShot(P); heard=!!b.heard; } ok('bots hear gunfire', heard); b.alive=false; b.mode='dead'; b.deadT=9; }
+o.pause(true); ok('pause shows settings and freezes the match', G.phase==='paused' && document.getElementById('pause').contains(document.getElementById('sens'))); { const t=G.time; o.tick(10); ok('time stops while paused', G.time===t); } o.pause(false); ok('resume', G.phase==='play'); await wait(300);
+document.getElementById('quit').click(); ok('settings return to the menu', document.getElementById('menu').contains(document.getElementById('sens')));
+
+// every two-storey house: door → upstairs → downstairs → round the staircase → onto the steps → out
+{ o.startMatch(); G.bots.forEach(b=>{b.alive=false;b.mode='dead';b.deadT=9;}); P.mode='ground'; P.noGravity=false; G.phase='play'; P.pos.set(sx+2,40,sz+2); Object.assign(G.storm,{done:true,r:1e4,cx:0,cz:0,toR:1e4}); G.bus.t=1e3;
+  const bad=[]; let legs=0; const b=G.bots[0];
+  for(const h of G.world.houses){ if(!h.stair) continue; const s=h.stair, start=()=>{ b.pos.set(h.doorOut.x,h.y+0.5,h.doorOut.z); b.vel.set(0,0,0); b.transit=null; };
+    b.resetBot('normal'); b.alive=true; b.mode='ground'; b.noGravity=false; b.decide=()=>{}; start();
+    for(const [name,g] of [['up',{x:h.x0+1.5,y:s.top,z:h.z}],['down',{x:h.x0+1.5,y:h.y+0.15,z:h.z+0.5}],['behind stairs',{x:s.x,y:h.y+0.15,z:s.z1+1.2}],['on stairs',{x:s.x,y:h.y+2.2,z:(s.z0+s.z1)/2}],['out',{x:h.doorOut.x,z:h.doorOut.z}]]){
+      b.goal={...g}; b.goalKind='wander'; legs++; let t=0; while(b.goal && t<14){ o.sim(1/30); t+=1/30; } if(b.goal){ bad.push(name+' @'+h.x+','+h.z+' stopped '+b.pos.toArray().map(v=>v.toFixed(1))); start(); } } }
+  delete b.decide; b.alive=false; b.mode='dead'; b.deadT=9; ok('bots can use every staircase', legs>20 && !bad.length, (legs-bad.length)+'/'+legs+' routes'+(bad.length?': '+bad.slice(0,6).join('; '):'')); }
 
 const times=[]; for(let k=0;k<3;k++){ o.startMatch(); P.takeDamage=()=>0; o.sim(450); times.push(G.phase==='end'?Math.round(G.time)+'s':'STUCK('+G.phase+','+G.alive+')'); delete P.takeDamage; }
 await new Promise(r=>setTimeout(r,800));

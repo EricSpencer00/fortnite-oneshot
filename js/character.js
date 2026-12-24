@@ -1,6 +1,7 @@
 // Procedural low-poly characters + held weapon models. Shared geometries keep
 // memory low; per-skin materials are cached.
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RARITY_HEX } from './config.js';
 import { robotReady, makeRobot, animateRobot, setRobotWeapon } from './robot.js';
 
@@ -114,16 +115,22 @@ function weaponParts(type) {
   return parts;
 }
 
+// Each weapon is baked into one vertex-coloured geometry (one draw call), shared
+// by every copy on the ground and in hands.
+const weaponMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 export function makeWeaponModel(type, rarity = 0) {
   const k = type + rarity;
-  const g = new THREE.Group();
-  if (!wcache.has(k)) wcache.set(k, weaponParts(type));
-  for (const p of wcache.get(k)) {
-    const m = new THREE.Mesh(p.g, p.m === 'accent' ? lam(RARITY_HEX[rarity]) : p.m);
-    m.position.set(p.x, p.y, p.z);
-    m.castShadow = true;
-    g.add(m);
+  if (!wcache.has(k)) {
+    wcache.set(k, mergeGeometries(weaponParts(type).map((p) => {
+      const col = p.m === 'accent' ? new THREE.Color(RARITY_HEX[rarity]) : p.m.color, n = p.g.attributes.position.count;
+      p.g.deleteAttribute('uv');
+      p.g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(Array.from({ length: n }, () => [col.r, col.g, col.b]).flat()), 3));
+      return p.g.translate(p.x, p.y, p.z);
+    })));
   }
+  const m = new THREE.Mesh(wcache.get(k), weaponMat);
+  m.castShadow = true;
+  const g = new THREE.Group(); g.add(m);
   return g;
 }
 

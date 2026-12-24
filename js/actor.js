@@ -29,7 +29,7 @@ export class Actor {
     this.fireCd = 0; this.reloadT = 0; this.healT = 0; this.healSlot = -1;
     this.kick = 0; this.swing = 0; this.equipT = 0;
     this.kills = 0; this.emote = false; this.deadT = undefined; this.lastAttacker = null; this.lastHurtT = -99;
-    this.place = 0;
+    this.place = 0; this.killedWith = null; this.stepAcc = 0;
     this.ch.root.visible = false;
     this.noGravity = false;
   }
@@ -59,7 +59,7 @@ export class Actor {
     this.fireCd = Math.max(this.fireCd, 0.2);
   }
 
-  // returns true if fully taken
+  // returns true if fully taken; a partly stacked heal keeps the remainder in item.count
   give(item) {
     if (item.kind === 'ammo') { this.ammo[item.type] = Math.min(999, this.ammo[item.type] + item.count); return true; }
     if (item.kind === 'mat') { this.mats[item.type] = Math.min(MAT_MAX, this.mats[item.type] + item.count); return true; }
@@ -101,7 +101,8 @@ export class Actor {
 
   die(attacker, opts) {
     this.alive = false;
-    this.mode = 'dead';
+    this.mode = 'dead'; this.emote = false;
+    this.killedWith = (opts && opts.weapon) || null;
     this.deadT = 0; // keep the body around briefly for the death animation
     if (attacker && attacker !== this) attacker.kills++;
     if (G.onElim) G.onElim(this, attacker, opts);
